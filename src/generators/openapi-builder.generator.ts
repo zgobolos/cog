@@ -1,3 +1,5 @@
+import { MAX_PAGE_SIZE } from '../constants.ts';
+
 /**
  * Generates the dynamic OpenAPI spec builder
  *
@@ -579,7 +581,7 @@ const buildCommonParameters = (): Record<string, OpenAPI.ParameterObject> => ({
     name: 'limit',
     in: 'query',
     description: 'Maximum number of items to return',
-    schema: { type: 'integer', default: 10, minimum: 1, maximum: 100 },
+    schema: { type: 'integer', default: 10, minimum: 1, maximum: ${MAX_PAGE_SIZE} },
   },
   OffsetParameter: {
     name: 'offset',

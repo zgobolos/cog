@@ -19,8 +19,22 @@ these endpoints is affected; regenerate with 2.6.0.
   the form the database returns, and an id that is no UUID or integer, as the key requires, throws the new
   `InvalidIdException` (REST: **400**).
 
+- **A list could be ordered by a hidden field** (`?orderBy=`), which gives the order of its values away. Filtering on it
+  was already refused.
+- **`limit=0`, or a limit that is no number, returned every row** of a list instead of a page, and a large limit had no
+  bound.
+- **The dependency contract allowed versions with known vulnerabilities.** It asks for `@hono/hono` 4.13.28 - before
+  4.13.16 wildcard middleware is skipped for some route sets - and `zod` 4.6.7. Update an existing project as well, and
+  regenerate its code with it: from Hono 4.13.19 on, `deno check` runs out of memory on the `rest/crud.factory.ts` of
+  earlier COG versions as soon as it has cached results. The generated CRUD handlers now name their return type
+  (`Promise<Response>`), which avoids it.
+
 ### Changed (breaking)
 
+- A list request answers **400** for an `orderBy` that is unknown, hidden or create-only (an unknown one used to be
+  ignored), for a `limit` that is no whole number from 1 to 100, and for an `offset` that is none from 0. The OpenAPI
+  document named the maximum of 100 before, but nothing enforced it: a client that asks for more has to page with
+  `offset`, or the application adds an endpoint of its own. Domain calls are not affected.
 - A relation write on a source row that is missing or hidden by its find-by-id hooks throws `NotFoundException` (REST:
   **404**), also with an empty id list. So does adding a target that is missing or hidden by its find-many hooks. A
   missing row used to be a foreign key violation (**400**), a hidden one succeeded.

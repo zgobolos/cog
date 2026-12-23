@@ -1672,3 +1672,26 @@ Deno.test('generator - many-to-many writes run their hooks and check row visibil
     await cleanupModifiers();
   }
 });
+
+Deno.test('generator - a list request validates orderBy, limit and offset', async () => {
+  await cleanupModifiers();
+  try {
+    await generateWithModels([{ name: 'Holder', tableName: 'holder', fields: [modifierIdField] }]);
+    const factory = await Deno.readTextFile(`${MODIFIER_OUTPUT}/rest/crud.factory.ts`);
+
+    // The order gives the values of a hidden field away, so it follows the exposure like a filter
+    assertEquals(factory.includes('!config.fieldMeta.get(orderBy)?.exposeRead'), true);
+    // parseInt made 0 and NaN out of a bad limit, and the domain reads both as no limit
+    assertEquals(factory.includes('parseInt('), false);
+    assertEquals(factory.includes("parseCount('limit', c.req.query('limit') ?? '10', 1, MAX_PAGE_SIZE)"), true);
+    // An inferred return type makes the type checker run out of memory from Hono 4.13.19 on
+    assertEquals(factory.match(/return async \(c: [^=]*\): Promise<Response> => \{/g)?.length, 5);
+    assertEquals(factory.match(/return async \(c: /g)?.length, 5);
+    // The bound the handler enforces is the one the OpenAPI document names
+    assertEquals(factory.includes('export const MAX_PAGE_SIZE = 100;'), true);
+    const openapi = await Deno.readTextFile(`${MODIFIER_OUTPUT}/rest/openapi.ts`);
+    assertEquals(openapi.includes("{ type: 'integer', default: 10, minimum: 1, maximum: 100 }"), true);
+  } finally {
+    await cleanupModifiers();
+  }
+});

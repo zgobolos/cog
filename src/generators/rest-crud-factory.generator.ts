@@ -1,3 +1,5 @@
+import { MAX_PAGE_SIZE } from '../constants.ts';
+
 /**
  * Generates the REST CRUD factory for shared handler logic
  *
@@ -21,8 +23,11 @@ export class RestCrudFactoryGenerator {
 import { Hono, type Context } from '@hono/hono';
 import { HTTPException } from '@hono/hono/http-exception';
 import { withTransaction, type DbTransaction } from '../db/database.ts';
-import { convertBigIntToNumber, handleDomainException, parseJsonBody, parseWhereParam, validateFilter, type FieldMeta } from './helpers.ts';
+import { convertBigIntToNumber, handleDomainException, parseCount, parseJsonBody, parseWhereParam, validateFilter, type FieldMeta } from './helpers.ts';
 import { type QueryOptions } from '../domain/hooks.types.ts';
+
+/** The largest page a list request may ask for */
+export const MAX_PAGE_SIZE = ${MAX_PAGE_SIZE};
 
 // ============================================
 // Types
@@ -93,16 +98,27 @@ export interface CrudConfig<T, TNew> {
 // Factory Functions
 // ============================================
 
+// The handlers name their return type: inferred, it is Hono's JSONParsed over the open model type, and
+// from Hono 4.13.19 on the type checker expands that without end once it has cached results
+
 /**
  * Create a list (GET /) handler
  */
 export const createListHandler = <T, TNew, RestEnvVars extends Record<string, unknown>>(
   config: CrudConfig<T, TNew>,
 ) => {
-  return async (c: Context<{ Variables: RestEnvVars }>) => {
+  return async (c: Context<{ Variables: RestEnvVars }>): Promise<Response> => {
     try {
       const context = c.var as RestEnvVars;
-      const { limit = '10', offset = '0', orderBy, orderDirection = 'asc', include, where } = c.req.query();
+      const { orderBy, orderDirection = 'asc', include, where } = c.req.query();
+      // Without a valid limit the domain returns every row, so 0 or a typo must not pass for one
+      const limit = parseCount('limit', c.req.query('limit') ?? '10', 1, MAX_PAGE_SIZE);
+      const offset = parseCount('offset', c.req.query('offset') ?? '0', 0);
+
+      // Ordering reveals the relative values of a field, so it follows the exposure like a filter does
+      if (orderBy && !config.fieldMeta.get(orderBy)?.exposeRead) {
+        throw new HTTPException(400, { message: \`Unknown field to order by: \${orderBy}\` });
+      }
 
       // Parse include parameter
       const includeArray = include ? include.split(',') : undefined;
@@ -129,8 +145,8 @@ export const createListHandler = <T, TNew, RestEnvVars extends Record<string, un
         {
           where: whereFilter,
           include: includeArray,
-          limit: parseInt(limit),
-          offset: parseInt(offset),
+          limit,
+          offset,
           orderBy,
           orderDirection: orderDirection as 'asc' | 'desc',
         },
@@ -141,8 +157,8 @@ export const createListHandler = <T, TNew, RestEnvVars extends Record<string, un
         data: convertBigIntToNumber(result.data),
         pagination: {
           total: result.total,
-          limit: parseInt(limit),
-          offset: parseInt(offset),
+          limit,
+          offset,
         },
       });
     } catch (error) {
@@ -157,7 +173,7 @@ export const createListHandler = <T, TNew, RestEnvVars extends Record<string, un
 export const createGetByIdHandler = <T, TNew, RestEnvVars extends Record<string, unknown>>(
   config: CrudConfig<T, TNew>,
 ) => {
-  return async (c: Context<{ Variables: RestEnvVars }, '/:id'>) => {
+  return async (c: Context<{ Variables: RestEnvVars }, '/:id'>): Promise<Response> => {
     try {
       const id = c.req.param('id');
       const context = c.var as RestEnvVars;
@@ -182,7 +198,7 @@ export const createGetByIdHandler = <T, TNew, RestEnvVars extends Record<string,
 export const createCreateHandler = <T, TNew, RestEnvVars extends Record<string, unknown>>(
   config: CrudConfig<T, TNew>,
 ) => {
-  return async (c: Context<{ Variables: RestEnvVars }>) => {
+  return async (c: Context<{ Variables: RestEnvVars }>): Promise<Response> => {
     try {
       const body = await parseJsonBody<TNew>(c);
       const context = c.var as RestEnvVars;
@@ -204,7 +220,7 @@ export const createCreateHandler = <T, TNew, RestEnvVars extends Record<string, 
 export const createUpdateHandler = <T, TNew, RestEnvVars extends Record<string, unknown>>(
   config: CrudConfig<T, TNew>,
 ) => {
-  return async (c: Context<{ Variables: RestEnvVars }, '/:id'>) => {
+  return async (c: Context<{ Variables: RestEnvVars }, '/:id'>): Promise<Response> => {
     try {
       const id = c.req.param('id');
       const body = await parseJsonBody<Partial<TNew>>(c);
@@ -227,7 +243,7 @@ export const createUpdateHandler = <T, TNew, RestEnvVars extends Record<string, 
 export const createDeleteHandler = <T, TNew, RestEnvVars extends Record<string, unknown>>(
   config: CrudConfig<T, TNew>,
 ) => {
-  return async (c: Context<{ Variables: RestEnvVars }, '/:id'>) => {
+  return async (c: Context<{ Variables: RestEnvVars }, '/:id'>): Promise<Response> => {
     try {
       const id = c.req.param('id');
       const context = c.var as RestEnvVars;

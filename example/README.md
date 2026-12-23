@@ -315,7 +315,7 @@ DELETE /api/project/:id                 # Delete project
 
 All `GET` list endpoints support:
 
-- `limit` - Pagination limit (default: 10)
+- `limit` - Pagination limit (default: 10, at most 100)
 - `offset` - Pagination offset (default: 0)
 - `orderBy` - Sort field (e.g., `createdAt`)
 - `order` - Sort direction (`asc` or `desc`)

@@ -83,7 +83,7 @@ export interface GeneratedDependency {
  * A generator test keeps all of them in sync with example/deno.json.
  */
 export const GENERATED_CODE_DEPENDENCIES: Record<string, GeneratedDependency> = {
-  '@hono/hono': { specifier: 'jsr:@hono/hono@^4.13.8', kind: 'runtime' },
+  '@hono/hono': { specifier: 'jsr:@hono/hono@^4.13.28', kind: 'runtime' },
   '@scalar/hono-api-reference': {
     specifier: 'npm:@scalar/hono-api-reference@^0.12.2',
     kind: 'optional',
@@ -99,5 +99,11 @@ export const GENERATED_CODE_DEPENDENCIES: Record<string, GeneratedDependency> = 
   'openapi-types': { specifier: 'npm:openapi-types@^12.1.3', kind: 'dev' },
   'postgres': { specifier: 'npm:postgres@^3.4.9', kind: 'runtime' },
   // Not imported by the generated code: drizzle-zod resolves it as a runtime peer dependency
-  'zod': { specifier: 'npm:zod@^4.6.5', kind: 'runtime', peerOf: 'drizzle-zod' },
+  'zod': { specifier: 'npm:zod@^4.6.7', kind: 'runtime', peerOf: 'drizzle-zod' },
 };
+
+/**
+ * The largest page a list request may ask for; the generated handlers refuse a larger limit and the
+ * OpenAPI document names it
+ */
+export const MAX_PAGE_SIZE = 100;

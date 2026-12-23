@@ -164,10 +164,16 @@ registerCrudRoutes(this.routes, config);
 
 The `crud.factory.ts` provides generic handlers (`createListHandler`, `createGetByIdHandler`, etc.) that:
 
-1. Parse query parameters (limit, offset, orderBy, include, where)
+1. Parse query parameters (limit, offset, orderBy, include, where): `parseCount` refuses a limit that is not a number
+   from 1 to `MAX_PAGE_SIZE` (100, `src/constants.ts`; the OpenAPI document takes it from there too) - the domain reads
+   0 and NaN as no limit - and `orderBy` takes only fields exposed on read, like a filter
 2. Validate filters against field metadata
 3. Call domain methods
 4. Convert BigInt to Number for JSON serialization
+
+The handlers declare `Promise<Response>`. Inferred, the type is Hono's `JSONParsed` over the open model type, which from
+Hono 4.13.19 on makes `deno check` run out of memory whenever `crud.factory.ts` changed since the last cached check - a
+clean cache (CI, a fresh copy) does not show it.
 
 ### Domain Layer (Business Logic)
 
@@ -601,14 +607,14 @@ so it is available to programmatic callers without parsing stdout.
 ```json
 {
   "imports": {
-    "@hono/hono": "jsr:@hono/hono@^4.13.8",
+    "@hono/hono": "jsr:@hono/hono@^4.13.28",
     "@scalar/hono-api-reference": "npm:@scalar/hono-api-reference@^0.12.2",
     "drizzle-kit": "npm:drizzle-kit@^0.31.10",
     "drizzle-orm": "npm:drizzle-orm@^0.45.2",
     "drizzle-zod": "npm:drizzle-zod@^0.8.3",
     "openapi-types": "npm:openapi-types@^12.1.3",
     "postgres": "npm:postgres@^3.4.9",
-    "zod": "npm:zod@^4.6.5"
+    "zod": "npm:zod@^4.6.7"
   }
 }
 ```
@@ -630,8 +636,10 @@ Each entry carries a `kind` that drives the grouping in the generator output:
 - `optional` — `@scalar/hono-api-reference`, never imported by the generated code, listed as a suggestion for the API
   docs UI
 
-- `@hono/hono` **4.13.5+** is a security floor (4.12.x advisories: query-parser cache-key confusion, CORS ReDoS,
-  `parseBody()` memory exhaustion)
+- `@hono/hono` **4.13.26+** is a security floor (wildcard middleware skipped for some route sets before 4.13.16, and
+  earlier ones). The example has a second copy, npm `hono`, as a peer of `@scalar/hono-api-reference`: `deno audit`
+  reports it, and only the lockfile pins it - `deno add npm:hono@<version>` followed by `deno remove hono` moves it
+- `zod` **4.6.6+** is a security floor (memory exhaustion on oversized constrained collections)
 - `zod` **4.x** is the tested line; zod 3.25.x also satisfies drizzle-zod's peer range (`^3.25.0 || ^4.0.0`) but then
   the root `zod` export is the v3-classic namespace while drizzle-zod uses `zod/v4` — see the Exceptions section
 - Bump versions with `deno add <package spec>` or `deno outdated --update --latest --recursive`, never by editing

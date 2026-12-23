@@ -792,7 +792,7 @@ const withBooks = await authorDomain.findById(author.id, undefined, { include: [
 | Option             | Methods                | Meaning                                                                                                                           |
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `where`            | `findMany`             | a [filter](#filtering) object, or a drizzle `SQL` condition                                                                       |
-| `limit`, `offset`  | `findMany`             | pagination; no limit by default (the REST API defaults to 10)                                                                     |
+| `limit`, `offset`  | `findMany`             | pagination; no limit by default (the REST API: 10, at most 100)                                                                   |
 | `orderBy`          | `findMany`             | a field name (camelCase); an unknown field is ignored                                                                             |
 | `orderDirection`   | `findMany`             | `'asc'` (default) or `'desc'`                                                                                                     |
 | `include`          | `findById`, `findMany` | relation names to load                                                                                                            |
@@ -1182,14 +1182,18 @@ field, and read with `include`.
 
 ### Query parameters
 
-| Parameter        | Default | Endpoints       | Meaning                                                    |
-| ---------------- | ------- | --------------- | ---------------------------------------------------------- |
-| `limit`          | `10`    | list            | page size                                                  |
-| `offset`         | `0`     | list            | rows to skip                                               |
-| `orderBy`        | —       | list            | field name (camelCase); an unknown field is ignored        |
-| `orderDirection` | `asc`   | list            | `asc` or `desc`                                            |
-| `include`        | —       | list, get by id | comma-separated relation names: `include=author,genreList` |
-| `where`          | —       | list            | a [filter](#filtering), JSON encoded as base64             |
+| Parameter        | Default | Endpoints       | Meaning                                                                         |
+| ---------------- | ------- | --------------- | ------------------------------------------------------------------------------- |
+| `limit`          | `10`    | list            | page size, 1 to 100; anything else answers **400**                              |
+| `offset`         | `0`     | list            | rows to skip; anything but a whole number answers **400**                       |
+| `orderBy`        | —       | list            | field name (camelCase); an unknown, hidden or create-only field answers **400** |
+| `orderDirection` | `asc`   | list            | `asc` or `desc`                                                                 |
+| `include`        | —       | list, get by id | comma-separated relation names: `include=author,genreList`                      |
+| `where`          | —       | list            | a [filter](#filtering), JSON encoded as base64                                  |
+
+A list request returns at most 100 rows: read more by moving `offset`, with an `orderBy` that makes the order stable,
+until `pagination.total` is reached. The bound is part of the REST API only - `findMany` in the [domain](#query-options)
+has none, so an endpoint of your own can return more.
 
 ### Filtering
 
@@ -1514,14 +1518,14 @@ Add to your `deno.json`:
 ```json
 {
   "imports": {
-    "@hono/hono": "jsr:@hono/hono@^4.13.8",
+    "@hono/hono": "jsr:@hono/hono@^4.13.28",
     "@scalar/hono-api-reference": "npm:@scalar/hono-api-reference@^0.12.2",
     "drizzle-kit": "npm:drizzle-kit@^0.31.10",
     "drizzle-orm": "npm:drizzle-orm@^0.45.2",
     "drizzle-zod": "npm:drizzle-zod@^0.8.3",
     "openapi-types": "npm:openapi-types@^12.1.3",
     "postgres": "npm:postgres@^3.4.9",
-    "zod": "npm:zod@^4.6.5"
+    "zod": "npm:zod@^4.6.7"
   }
 }
 ```
@@ -1541,9 +1545,11 @@ same `imports`):
 
 Notes on the versions:
 
-- **`@hono/hono` 4.13.5+** is a security floor: 4.12.x is affected by advisories that were fixed in 4.12.27, 4.12.34 and
-  4.13.5 (query-parser cache-key confusion, CORS middleware ReDoS, `parseBody()` memory exhaustion, and JSX/SSR issues
-  that do not apply to a JSON API).
+- **`@hono/hono` 4.13.26+** is a security floor. The advisories fixed up to it include wildcard middleware that is
+  skipped for some route sets (fixed in 4.13.16) - an authentication middleware registered on `*`, say - CORS middleware
+  ReDoS and `parseBody()` memory exhaustion. `@scalar/hono-api-reference` brings a copy of `hono` of its own: update it
+  as well.
+- **`zod` 4.6.6+** is a security floor: before it, validating an oversized collection can exhaust the memory.
 - **`zod` 4.x** is the tested line. `drizzle-zod` builds the schemas with the `zod/v4` namespace and accepts
   `^3.25.0 || ^4.0.0` as a peer, so zod 3.25.x also resolves — but then the root `zod` export is the v3-classic
   namespace, and anything comparing error classes across the two namespaces breaks. The generated code does not rely on

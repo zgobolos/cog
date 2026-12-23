@@ -2663,6 +2663,42 @@ async function runTests(): Promise<void> {
   logSuccess('✓ Relation writes run their hooks and stay within the rows the caller can see');
 
   // ========================================
+  // 33. LIST PARAMETERS
+  // ========================================
+  logSection('33. Testing the Parameters of a List Request');
+
+  // Ordering by a hidden field used to work, though filtering on it is refused: the order gives its values away
+  logStep('33.1 orderBy takes the fields a filter takes');
+  const orderAnswers: number[] = [];
+  for (const field of ['hiddenField', 'createOnlyField', 'nope', 'getSQL']) {
+    orderAnswers.push((await REQUEST('GET', `/api/exposuretestentity?orderBy=${field}`)).status);
+  }
+  assertEquals(orderAnswers, [400, 400, 400, 400]);
+  assertEquals((await REQUEST('GET', '/api/exposuretestentity?orderBy=normalField&orderDirection=desc')).status, 200);
+
+  // A limit of 0, or one that is no number, used to switch the page size off, and a large one had no bound
+  logStep('33.2 limit is a whole number from 1 to 100, offset one from 0');
+  const pageAnswers: number[] = [];
+  const invalidPages = [
+    'limit=0',
+    'limit=abc',
+    'limit=',
+    'limit=-1',
+    'limit=1.5',
+    'limit=1e3',
+    'limit=101',
+    'offset=-1',
+    'offset=x',
+  ];
+  for (const query of invalidPages) {
+    pageAnswers.push((await REQUEST('GET', `/api/skill?${query}`)).status);
+  }
+  assertEquals(pageAnswers, invalidPages.map(() => 400));
+  assertEquals((await GET<{ data: unknown[] }>('/api/skill?limit=1&offset=0')).data.length, 1);
+  assertEquals((await REQUEST('GET', '/api/skill?limit=100')).status, 200);
+  logSuccess('✓ A list request cannot order by a hidden field or ask for every row by mistake');
+
+  // ========================================
   // SUCCESS
   // ========================================
   logSection('All Tests Passed!');

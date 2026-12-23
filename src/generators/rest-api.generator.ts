@@ -214,6 +214,22 @@ export const parseJsonBody = async <T = Record<string, unknown>>(c: Context): Pr
 };
 
 /**
+ * A whole number between min and max from a query parameter; anything else is refused
+ */
+export const parseCount = (
+  name: string,
+  value: string,
+  min: number,
+  max: number = Number.MAX_SAFE_INTEGER,
+): number => {
+  const count = Number(value);
+  if (!/^[0-9]+$/.test(value) || count < min || count > max) {
+    throw new HTTPException(400, { message: \`\${name} has to be a whole number between \${min} and \${max}\` });
+  }
+  return count;
+};
+
+/**
  * The id of a one-item relation request; anything but a string is refused
  */
 export const requireId = (body: { id?: unknown } | null): string => {
