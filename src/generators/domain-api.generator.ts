@@ -289,11 +289,12 @@ export interface JunctionTableHooks<DomainEnvVars extends Record<string, unknown
 
     // Junction utility imports for many-to-many relationships
     const junctionUtilImports = hasManyToMany
-      ? `import { addJunctionWithHooks, removeJunctionWithHooks, addManyJunctions, removeManyJunctions, canonicalId, canonicalIds, diffJunctions, hasJunction } from './junction.utils.ts';`
+      ? `import { addJunctionWithHooks, removeJunctionWithHooks, addManyJunctions, removeManyJunctions, diffJunctions, hasJunction } from './junction.utils.ts';`
       : '';
 
     return `${drizzleImports}
 import { ConditionFailedException, DomainException, InvalidFilterException, NotFoundException } from './exceptions.ts';
+import { canonicalId, canonicalIdOrAlias${hasManyToMany ? ', canonicalIds' : ''} } from './id.utils.ts';
 import { withoutTransaction, withNestedTransaction, runAfterCommit, sqlStateOf, type DbTransaction } from '../db/database.ts';
 import { ${modelNameLower}Table, type ${modelName}, type New${modelName}, ${modelNameLower}InsertSchema, ${modelNameLower}UpdateSchema, ${modelNameLower}FieldMeta } from '../schema/${modelNameLower}.schema.ts';
 ${this.generateRelationImports(model)}
@@ -464,6 +465,9 @@ export class ${modelName}Domain<DomainEnvVars extends Record<string, unknown> = 
    * Find ${modelName} by ID
    */
   async findById(id: string, tx?: DbTransaction, options?: QueryOptions, context?: DomainHookContext<DomainEnvVars>): Promise<${modelName} | null> {
+    // The hooks get the id as the database spells it; they may also resolve one it does not know
+    id = canonicalIdOrAlias(id, ${modelNameLower}Table.${primaryKeyField});
+
     // Before-find-by-id hook (outside transaction)
     if (this.hooks.beforeFindById) {
       id = await this.hooks.beforeFindById(id, context);
@@ -477,6 +481,7 @@ export class ${modelName}Domain<DomainEnvVars extends Record<string, unknown> = 
       const preResult = await this.hooks.preFindById(id, tx, context);
       id = preResult.id;
     }
+    id = canonicalId(id, ${modelNameLower}Table.${primaryKeyField});
 
     // Build query
     const query = db
@@ -622,6 +627,8 @@ export class ${modelName}Domain<DomainEnvVars extends Record<string, unknown> = 
    * before* and pre* hooks wrote is undone too, so a caller may catch the error and carry on.
    */
   async update(id: string, input: Partial<New${modelName}>, tx: DbTransaction, options?: UpdateOptions<${modelName}NumericField>, context?: DomainHookContext<DomainEnvVars>): Promise<${modelName}> {
+    // The hooks get the id as the database spells it
+    id = canonicalId(id, ${modelNameLower}Table.${primaryKeyField});
     if (options?.onlyIf !== undefined || options?.increment !== undefined) {
       return await withNestedTransaction(tx, (savepoint) => this.updateRow(id, input, savepoint, options, context));
     }
@@ -827,6 +834,9 @@ export class ${modelName}Domain<DomainEnvVars extends Record<string, unknown> = 
     // A delete has no accept rules: trusted is only forwarded to the hooks
     const meta: WriteHookMeta = { trusted: options?.trusted === true };
 
+    // The hooks get the id as the database spells it; preDelete may also resolve one it does not know
+    id = canonicalIdOrAlias(id, ${modelNameLower}Table.${primaryKeyField});
+
     // Before-delete hook (in the caller's transaction)
     if (this.hooks.beforeDelete) {
       await this.hooks.beforeDelete(id, context, { ...meta, tx });
@@ -837,6 +847,7 @@ export class ${modelName}Domain<DomainEnvVars extends Record<string, unknown> = 
       const preResult = await this.hooks.preDelete(id, tx, context, meta);
       id = preResult.id;
     }
+    id = canonicalId(id, ${modelNameLower}Table.${primaryKeyField});
 
     // Perform delete
     ${this.generateDeleteStatement(model, 'tx')}
@@ -1393,12 +1404,13 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
     options?: QueryOptions,
     context?: DomainHookContext<DomainEnvVars>,
   ): Promise<Array<${targetName}>> {
-    await this.assertVisible(id, tx, context);
+    const sourceId = canonicalId(id, ${sourceTable}.${sourcePk});
+    await this.assertVisible(sourceId, tx, context);
 
     const junctionRows = await (tx || withoutTransaction())
       .select({ targetId: ${junctionTable}Table.${targetFK} })
       .from(${junctionTable}Table)
-      .where(eq(${junctionTable}Table.${sourceFK}, id));
+      .where(eq(${junctionTable}Table.${sourceFK}, sourceId));
     const targetIds = junctionRows.map((row) => row.targetId);
     if (targetIds.length === 0) {
       return [];

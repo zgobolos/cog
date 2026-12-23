@@ -9,7 +9,7 @@ export class JunctionUtilsGenerator {
     return `import { eq, and, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable, TableConfig } from 'drizzle-orm/pg-core';
 import { withoutTransaction, runAfterCommit, type DbTransaction } from '../db/database.ts';
-import { InvalidIdException } from './exceptions.ts';
+import { canonicalIds } from './id.utils.ts';
 import type { JunctionTableHooks, DomainHookContext } from './hooks.types.ts';
 
 /**
@@ -204,38 +204,6 @@ export const removeManyJunctions = async <
   for (const targetId of targetIds) {
     await removeJunctionWithHooks(config, sourceId, targetId, rawInput, tx, hooks, context);
   }
-};
-
-/**
- * An id as the database spells it. A UUID may arrive in upper case, without hyphens, in braces or as a URN,
- * an integer with leading zeros, and the database reads each as the same row. The visibility check, the
- * hooks and the SQL all have to get one form: a hook comparing ids would otherwise not recognize a row the
- * database does. What is not a known spelling is refused, not passed on for the database to interpret.
- */
-export const canonicalId = (id: unknown, column: PgColumn): string => {
-  const text = String(id);
-  const type = column.getSQLType();
-  if (type === 'uuid') {
-    const digits = text.replace(/^urn:uuid:/i, '').replace(/[{}-]/g, '').toLowerCase();
-    if (!/^[0-9a-f]{32}$/.test(digits)) {
-      throw new InvalidIdException(\`\${text} is not a UUID\`);
-    }
-    return digits.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
-  }
-  if (type === 'integer' || type === 'bigint') {
-    if (!/^-?[0-9]+$/.test(text)) {
-      throw new InvalidIdException(\`\${text} is not an integer\`);
-    }
-    return BigInt(text).toString();
-  }
-  return text;
-};
-
-/**
- * The distinct ids as the database spells them
- */
-export const canonicalIds = (ids: readonly unknown[], column: PgColumn): string[] => {
-  return [...new Set(ids.map((id) => canonicalId(id, column)))];
 };
 
 /**

@@ -465,7 +465,14 @@ Deno.test('generator - many-to-many list reads the targets through their domain'
     await generateM2MSoftDelete();
     const domain = await Deno.readTextFile(`${M2M_OUTPUT}/domain/sdparent.domain.ts`);
     // The parent has to be visible through its own find hooks...
-    assertEquals(/async getTagList\([^{]*\{\s*await this\.assertVisible\(id, tx, context\);/.test(domain), true);
+    const list = domain.slice(domain.indexOf('async getTagList('), domain.indexOf('async addTag('));
+    assertEquals(
+      /\{\s*const sourceId = canonicalId\(id, sdparentTable\.id\);\s*await this\.assertVisible\(sourceId, tx, context\);/
+        .test(list),
+      true,
+    );
+    // ...and the links are read with the id that was checked
+    assertEquals(/\.where\(eq\(\w+Table\.\w+, sourceId\)\);/.test(list), true);
     assertEquals(domain.includes('if (!(await this.findById(id, tx, {}, context)))'), true);
     // ...and the targets come through the target domain: its hooks, exposure and soft-delete rules
     assertEquals(
@@ -1652,7 +1659,9 @@ Deno.test('generator - many-to-many writes run their hooks and check row visibil
     const rest = await read('rest/article.rest.ts');
     assertEquals((rest.match(/requireIds\(body\)/g) ?? []).length, 1, 'relatedList has no replace endpoint');
     // An unknown spelling of a key is refused, not passed on, and answers 400
-    assertEquals((junction.match(/throw new InvalidIdException\(/g) ?? []).length, 2);
+    const idUtils = await read('domain/id.utils.ts');
+    assertEquals((idUtils.match(/throw new InvalidIdException\(/g) ?? []).length, 1);
+    assertEquals(junction.includes("import { canonicalIds } from './id.utils.ts';"), true);
     const restHelpers = await read('rest/helpers.ts');
     assertEquals(
       /if \(error instanceof InvalidIdException\) \{\s*\n\s*throw new HTTPException\(400/.test(restHelpers),
@@ -1691,6 +1700,33 @@ Deno.test('generator - a list request validates orderBy, limit and offset', asyn
     assertEquals(factory.includes('export const MAX_PAGE_SIZE = 100;'), true);
     const openapi = await Deno.readTextFile(`${MODIFIER_OUTPUT}/rest/openapi.ts`);
     assertEquals(openapi.includes("{ type: 'integer', default: 10, minimum: 1, maximum: 100 }"), true);
+  } finally {
+    await cleanupModifiers();
+  }
+});
+
+Deno.test('generator - the id hooks get the id as the database spells it', async () => {
+  await cleanupModifiers();
+  try {
+    // No many-to-many relation: the id helpers do not depend on the junction utilities
+    await generateWithModels([{ name: 'Note', tableName: 'note', fields: [modifierIdField] }]);
+    const domain = await Deno.readTextFile(`${MODIFIER_OUTPUT}/domain/note.domain.ts`);
+    const bodyOf = (method: string): string => {
+      const start = domain.indexOf(`async ${method}(`);
+      return domain.slice(start, domain.indexOf('\n  }\n', start));
+    };
+    const inOrder = (method: string, steps: string[]): void => {
+      const positions = steps.map((step) => bodyOf(method).indexOf(step));
+      assertEquals(positions.includes(-1), false, method);
+      assertEquals(positions, positions.toSorted((a, b) => a - b), method);
+    };
+
+    // A hook that returns an id may resolve an alias, so an unknown spelling is refused after it, before the SQL
+    const lenient = 'id = canonicalIdOrAlias(id, noteTable.id);';
+    const strict = 'id = canonicalId(id, noteTable.id);';
+    inOrder('findById', [lenient, 'this.hooks.beforeFindById(', 'this.hooks.preFindById(', strict, '.select()']);
+    inOrder('delete', [lenient, 'this.hooks.beforeDelete(', 'this.hooks.preDelete(', strict, '.delete(noteTable)']);
+    inOrder('update', [strict, 'this.updateRow(']);
   } finally {
     await cleanupModifiers();
   }

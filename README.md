@@ -308,6 +308,7 @@ generated/
 │   ├── <model>.domain.ts    <Model>Domain class and its <model>Domain instance
 │   ├── hooks.types.ts       DomainHooks, JunctionTableHooks, QueryOptions
 │   ├── junction.utils.ts    many-to-many operations (only with many-to-many relations)
+│   ├── id.utils.ts          one spelling for the ids the hooks and the SQL get
 │   └── exceptions.ts        DomainException, NotFoundException, InvalidFilterException
 ├── rest/
 │   ├── <model>.rest.ts      routes of one model, including its many-to-many endpoints
@@ -1034,6 +1035,10 @@ Every hook returns a promise. `context` is the request context — see
 - The `before*` write hooks run inside the caller's transaction, before validation, and get it as `meta.tx`. Read
   through it, not through `withoutTransaction()`: it sees the rows this transaction already wrote, and needs no second
   pool connection — with as many concurrent writes as the pool has connections, waiting for a second one deadlocks.
+- An `id` arrives as the database spells it, however the caller wrote it (a UUID in upper case, an integer with leading
+  zeros), so comparing it is safe. An id of another form reaches only the hooks that may return a different one
+  (`beforeFindById`, `beforeDelete` and `preDelete`, `preFindById`) and is refused after them unless they resolved it.
+  Ids inside an input, such as a foreign key, are as the caller sent them.
 - A hook may declare fewer parameters than it is given. Code that calls hooks itself — a function composing several hook
   sets — has to pass `meta`.
 - `before*` hooks see the raw input before validation: authorization checks, input transformation, server-managed
@@ -1098,17 +1103,17 @@ without a transaction starts its after-hook right away.
 
 ### Errors
 
-| Thrown                      | Typically by                                                                | The REST API answers                                   |
-| --------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `ZodError`                  | input validation                                                            | **400**, the validation issues as the message          |
-| `NotFoundException`         | update or delete of a missing or deleted row                                | **404**                                                |
-| `InvalidFilterException`    | a filter the domain cannot apply                                            | **400**                                                |
-| `InvalidIdException`        | a relation write with an id that is no UUID or integer, as the key requires | **400**                                                |
-| `ConditionFailedException`  | an `update` whose `onlyIf` the row fails                                    | **409**                                                |
-| a database constraint error | the database                                                                | **400** or **409** — see [Status codes](#status-codes) |
-| `HTTPException` (Hono)      | your hooks                                                                  | its own status, passed through unchanged               |
-| `DomainException`           | your code                                                                   | **500**                                                |
-| anything else               |                                                                             | re-thrown to the app's `onError`, typically **500**    |
+| Thrown                      | Typically by                                          | The REST API answers                                   |
+| --------------------------- | ----------------------------------------------------- | ------------------------------------------------------ |
+| `ZodError`                  | input validation                                      | **400**, the validation issues as the message          |
+| `NotFoundException`         | update or delete of a missing or deleted row          | **404**                                                |
+| `InvalidFilterException`    | a filter the domain cannot apply                      | **400**                                                |
+| `InvalidIdException`        | an id that is no UUID or integer, as the key requires | **400**                                                |
+| `ConditionFailedException`  | an `update` whose `onlyIf` the row fails              | **409**                                                |
+| a database constraint error | the database                                          | **400** or **409** — see [Status codes](#status-codes) |
+| `HTTPException` (Hono)      | your hooks                                            | its own status, passed through unchanged               |
+| `DomainException`           | your code                                             | **500**                                                |
+| anything else               |                                                       | re-thrown to the app's `onError`, typically **500**    |
 
 To reject a request from a hook with a client status — 403, 409, 422 — throw Hono's `HTTPException`. Import the
 exceptions from `./generated/index.ts`.

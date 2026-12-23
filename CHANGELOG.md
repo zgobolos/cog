@@ -2,6 +2,24 @@
 
 Releases are git tags (`2.4.0`, no `v` prefix). Versions before 2.3.0 are described in their commit messages.
 
+## 2.6.1
+
+### Security
+
+- **The hooks of `findById`, `update` and `delete` got the id as the caller spelled it.** The database reads a UUID in
+  upper case, without hyphens or in braces, or an integer with leading zeros, as the same row, so a hook that refuses
+  certain ids by comparing them could be bypassed. They now get the form the database returns, like the junction hooks
+  since 2.6.0. Ids in a request body - a foreign key, a primary key given on create - still reach the hooks as sent.
+
+### Changed
+
+- An id that is no UUID or integer, as the key requires, throws `InvalidIdException` from `findById`, `update`, `delete`
+  and `get<Relation>` instead of the driver's error. REST answered **400** before and still does. Integer spellings such
+  as `+5` or `0x5` are refused as well.
+- Hooks that return an id (`beforeFindById`, `preFindById`, `preDelete`) can still resolve one the database does not
+  know, an alias such as `me`: the check for it comes after them.
+- The id helpers moved from the generated `domain/junction.utils.ts` to `domain/id.utils.ts`, which every project has.
+
 ## 2.6.0
 
 ### Security

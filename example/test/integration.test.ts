@@ -12,7 +12,7 @@
  * Usage: deno task test:integration
  */
 
-import { assert, assertEquals, assertExists, assertMatch, assertThrows } from '@std/assert';
+import { assert, assertEquals, assertExists, assertMatch, assertRejects, assertThrows } from '@std/assert';
 import { and, eq, lt, type SQL } from 'drizzle-orm';
 import {
   type AcceptanceTestEntity,
@@ -54,7 +54,7 @@ import {
   withTransaction,
   type WriteHookMeta,
 } from '../generated/index.ts';
-import { canonicalId } from '../generated/domain/junction.utils.ts';
+import { canonicalId } from '../generated/domain/id.utils.ts';
 import { hiddenIds, hookCalls, junctionProbe } from '../src/hook-probe.ts';
 import { type ServerHandle, startServer } from '../src/main.ts';
 
@@ -2697,6 +2697,107 @@ async function runTests(): Promise<void> {
   assertEquals((await GET<{ data: unknown[] }>('/api/skill?limit=1&offset=0')).data.length, 1);
   assertEquals((await REQUEST('GET', '/api/skill?limit=100')).status, 200);
   logSuccess('✓ A list request cannot order by a hidden field or ask for every row by mistake');
+
+  // ========================================
+  // 34. ONE SPELLING OF AN ID
+  // ========================================
+  logSection('34. Testing the Id the Find, Update and Delete Hooks Get');
+
+  const spellingLabel = `spelling-${crypto.randomUUID().slice(0, 8)}`;
+  const createSpelled = (): Promise<{ id: string }> =>
+    withTransaction((tx) => softdeleteparentDomain.create({ name: spellingLabel }, tx));
+  const spellingsOf = (id: string): string[] => [
+    id.toUpperCase(),
+    id.replaceAll('-', ''),
+    `{${id}}`,
+    `urn:uuid:${id}`,
+  ];
+
+  // The database reads every spelling as the same row, so a hook that compares ids has to recognize it too
+  logStep('34.1 Every id hook gets the id as the database spells it, however it was sent');
+  const spelled = await createSpelled();
+  const seenIds: string[] = [];
+  const see = (id: string): Promise<{ id: string }> => {
+    seenIds.push(id);
+    return Promise.resolve({ id });
+  };
+  const seeingDomain = new SoftDeleteParentDomain({
+    beforeFindById: async (id) => (await see(id)).id,
+    preFindById: see,
+    postFindById: async (id, result) => {
+      await see(id);
+      return result;
+    },
+    beforeUpdate: async (id, rawInput) => {
+      await see(id);
+      return rawInput as Record<string, unknown>;
+    },
+    preUpdate: async (id, input) => {
+      await see(id);
+      return input;
+    },
+    postUpdate: async (id, _input, result) => {
+      await see(id);
+      return result;
+    },
+    beforeDelete: async (id) => {
+      await see(id);
+    },
+    preDelete: see,
+    postDelete: async (id, result) => {
+      await see(id);
+      return result;
+    },
+  });
+  for (const spelling of spellingsOf(spelled.id)) {
+    assertEquals((await seeingDomain.findById(spelling))?.id, spelled.id);
+    await withTransaction((tx) => seeingDomain.update(spelling, { name: spellingLabel }, tx));
+    // Rolled back, so the next spelling finds the row again
+    await assertRejects(
+      () =>
+        withTransaction(async (tx) => {
+          await seeingDomain.delete(spelling, tx);
+          throw new Error('roll back');
+        }),
+      Error,
+      'roll back',
+    );
+  }
+  assertEquals(seenIds.length, 4 * 9);
+  assertEquals([...new Set(seenIds)], [spelled.id]);
+
+  logStep('34.2 A hook that returns an id may still resolve an alias; update has no such hook');
+  const aliasDomain = new SoftDeleteParentDomain({
+    beforeFindById: (id) => Promise.resolve(id === 'me' ? spelled.id.toUpperCase() : id),
+    preDelete: (id) => Promise.resolve({ id: id === 'me' ? spelled.id : id }),
+  });
+  assertEquals((await aliasDomain.findById('me'))?.id, spelled.id);
+  await assertRejects(() => aliasDomain.findById('you'), InvalidIdException);
+  await assertRejects(
+    () => withTransaction((tx) => aliasDomain.update('me', { name: 'x' }, tx)),
+    InvalidIdException,
+  );
+  await assertRejects(() => withTransaction((tx) => aliasDomain.delete('you', tx)), InvalidIdException);
+  await withTransaction((tx) => aliasDomain.delete('me', tx));
+  assertEquals(await softdeleteparentDomain.findById(spelled.id), null);
+
+  logStep('34.3 REST accepts the spellings and answers 400 for an id that is none');
+  const overRest = await createSpelled();
+  for (const spelling of spellingsOf(overRest.id)) {
+    const path = `/api/softdeleteparent/${encodeURIComponent(spelling)}`;
+    assertEquals((await REQUEST('GET', path)).status, 200, spelling);
+    assertEquals((await REQUEST('GET', `${path}/tagList`)).status, 200, spelling);
+    assertEquals((await REQUEST('PUT', path, { name: spellingLabel })).status, 200, spelling);
+  }
+  for (const method of ['GET', 'PUT', 'DELETE']) {
+    const body = method === 'PUT' ? { name: spellingLabel } : undefined;
+    assertEquals((await REQUEST(method, '/api/softdeleteparent/not-a-uuid', body)).status, 400, method);
+  }
+  assertEquals((await REQUEST('DELETE', `/api/softdeleteparent/${overRest.id.toUpperCase()}`)).status, 200);
+  assertEquals((await REQUEST('GET', `/api/softdeleteparent/${overRest.id}`)).status, 404);
+
+  await rawSql`DELETE FROM soft_delete_parent WHERE name = ${spellingLabel}`;
+  logSuccess('✓ Hooks and SQL work with one spelling of an id');
 
   // ========================================
   // SUCCESS

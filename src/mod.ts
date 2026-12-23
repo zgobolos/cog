@@ -12,6 +12,7 @@ import { RestCrudFactoryGenerator } from './generators/rest-crud-factory.generat
 import { OpenAPIMetadataGenerator } from './generators/openapi-metadata.generator.ts';
 import { OpenAPIBuilderGenerator } from './generators/openapi-builder.generator.ts';
 import { FilterUtilsGenerator } from './generators/filter-utils.generator.ts';
+import { IdUtilsGenerator } from './generators/id-utils.generator.ts';
 import { JunctionUtilsGenerator } from './generators/junction-utils.generator.ts';
 import { FieldMetaUtilsGenerator } from './generators/field-meta-utils.generator.ts';
 import { GeneratorConfig, ModelDefinition } from './types/model.types.ts';
@@ -116,6 +117,9 @@ export async function generateFromModels(
   // Generate domain exceptions
   const exceptionsGenerator = new DomainExceptionsGenerator();
   files.set('domain/exceptions.ts', exceptionsGenerator.generate());
+
+  // Generate the id helpers every domain uses
+  files.set('domain/id.utils.ts', new IdUtilsGenerator().generate());
 
   // Generate filter utilities
   const filterUtilsGenerator = new FilterUtilsGenerator();

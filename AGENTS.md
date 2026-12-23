@@ -24,6 +24,7 @@ cog/
 │       ├── database-init.generator.ts      # DB connection & init
 │       ├── domain-api.generator.ts         # Business logic layer (per-model)
 │       ├── domain-exceptions.generator.ts  # Exception classes
+│       ├── id-utils.generator.ts           # One spelling for primary key values
 │       ├── junction-utils.generator.ts     # Many-to-many junction utilities
 │       ├── rest-api.generator.ts           # Hono REST endpoints (per-model)
 │       ├── rest-crud-factory.generator.ts  # Generic CRUD handler factory
@@ -95,6 +96,7 @@ generated/
 │   └── relations.ts            # Drizzle relationships
 ├── domain/
 │   ├── [model].domain.ts       # CRUD operations with hooks (per-model)
+│   ├── id.utils.ts             # canonicalId: one spelling for the ids of hooks and SQL
 │   ├── junction.utils.ts       # Many-to-many relationship utilities
 │   ├── exceptions.ts           # DomainException, NotFoundException, InvalidFilterException
 │   └── hooks.types.ts          # Hook type definitions
@@ -335,11 +337,15 @@ handlers, they pass the request context (`c.var`) to the domain, so junction hoo
   unguarded. The source row is locked first (`rowExists(id, tx, true)`) and checked second: a replace that waited for
   the lock has to decide on the row as it is now. Locking the links alone would not stop another replace from inserting
   new ones, and two concurrent replaces would both survive.
-- `canonicalId` gives an id the form the database returns: a UUID is also read in upper case, without hyphens, in braces
-  or (CockroachDB) as a URN, an integer with leading zeros. Every relation write converts both sides once and uses that
-  value for the check, the hooks and the SQL - with the raw value a hook that compares ids would miss a row the database
-  recognizes. A UUID or integer key it does not recognize is an `InvalidIdException` (400), so no unknown spelling
-  reaches a hook or the database.
+- `canonicalId` (`domain/id.utils.ts`) gives an id the form the database returns: a UUID is also read in upper case,
+  without hyphens, in braces or (CockroachDB) as a URN, an integer with leading zeros. Every relation write converts
+  both sides once and uses that value for the check, the hooks and the SQL - with the raw value a hook that compares ids
+  would miss a row the database recognizes. A UUID or integer key it does not recognize is an `InvalidIdException`
+  (400), so no unknown spelling reaches a hook or the database.
+- `findById`, `update` and `delete` do the same (2.6.1). `update` starts with `canonicalId`. `findById` and `delete`
+  have hooks that may return another id, so they start with `canonicalIdOrAlias` - a known spelling is converted,
+  anything else is handed to the hooks, which may resolve an alias such as `me` - and call `canonicalId` after the last
+  of them, before the SQL. Ids inside an input (foreign keys, a primary key on create) are not converted.
 - REST: `requireId`/`requireIds`/`optionalIds` refuse ids that are not strings (400). A `PUT` needs the `ids` array; a
   missing one is not an empty list.
 - `beforeAddJunction`/`beforeRemoveJunction` get `meta: JunctionHookMeta { tx }`, like the `before*` write hooks.
