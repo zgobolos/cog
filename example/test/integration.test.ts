@@ -21,6 +21,8 @@ import {
   advanceddemoDomain,
   type Assignment,
   ConditionFailedException,
+  DataTypeDemoDomain,
+  datatypedemoDomain,
   type DbTransaction,
   type Department,
   DomainException,
@@ -2798,6 +2800,67 @@ async function runTests(): Promise<void> {
 
   await rawSql`DELETE FROM soft_delete_parent WHERE name = ${spellingLabel}`;
   logSuccess('✓ Hooks and SQL work with one spelling of an id');
+
+  // ========================================
+  // 35. DAY FIELDS
+  // ========================================
+  logSection('35. Testing Day Fields');
+
+  interface DayDemo {
+    id: string;
+    dayField: number | null;
+    dayListField: number[] | null;
+  }
+  const day = Date.UTC(2026, 11, 23);
+  const nextDay = Date.UTC(2026, 11, 24);
+  const noon = day + 12 * 60 * 60 * 1000;
+  const dayDemoIds: string[] = [];
+  const createDayDemo = async (input: Partial<DayDemo>): Promise<DayDemo> => {
+    const created = await POST<DayDemo>('/api/datatypedemo', input);
+    dayDemoIds.push(created.id);
+    return created;
+  };
+
+  logStep('35.1 A day is UTC midnight in epoch milliseconds, also before 1970; it may be null');
+  const dayDemo = await createDayDemo({ dayField: day, dayListField: [day, nextDay] });
+  assertEquals([dayDemo.dayField, dayDemo.dayListField], [day, [day, nextDay]]);
+  assertEquals((await createDayDemo({ dayField: Date.UTC(1956, 9, 23) })).dayField, Date.UTC(1956, 9, 23));
+  assertEquals((await createDayDemo({})).dayField, null);
+
+  logStep('35.2 Any other moment is a 400, on create, on update and inside a list');
+  const dayAnswers: number[] = [];
+  for (const input of [{ dayField: noon }, { dayField: day + 1 }, { dayListField: [day, noon] }]) {
+    dayAnswers.push((await REQUEST('POST', '/api/datatypedemo', input)).status);
+    dayAnswers.push((await REQUEST('PUT', `/api/datatypedemo/${dayDemo.id}`, input)).status);
+  }
+  assertEquals(dayAnswers, dayAnswers.map(() => 400));
+  assertEquals((await GET<DayDemo>(`/api/datatypedemo/${dayDemo.id}`)).dayField, day);
+  assertEquals((await PUT<DayDemo>(`/api/datatypedemo/${dayDemo.id}`, { dayField: nextDay })).dayField, nextDay);
+
+  logStep('35.3 A before* hook can turn a moment into its day; a trusted write is checked as well');
+  const roundingDomain = new DataTypeDemoDomain({
+    beforeCreate: (rawInput) => {
+      const input = rawInput as Record<string, unknown>;
+      return Promise.resolve({ ...input, dayField: Math.floor(Number(input.dayField) / 86_400_000) * 86_400_000 });
+    },
+  });
+  const rounded = await withTransaction((tx) => roundingDomain.create({ dayField: noon }, tx));
+  dayDemoIds.push(rounded.id);
+  assertEquals(rounded.dayField, day);
+  await assertRejects(() =>
+    withTransaction((tx) => datatypedemoDomain.create({ dayField: noon }, tx, { trusted: true }))
+  );
+
+  logStep('35.4 Day fields filter and order like dates');
+  const byDay = await GET<{ data: DayDemo[] }>(
+    `/api/datatypedemo?orderBy=dayField&where=${encodeFilter({ field: 'dayField', op: 'gte', value: day })}`,
+  );
+  assertEquals(byDay.data.map((row) => row.dayField), [day, nextDay]);
+
+  for (const id of dayDemoIds) {
+    await DELETE(`/api/datatypedemo/${id}`);
+  }
+  logSuccess('✓ Day fields hold days only');
 
   // ========================================
   // SUCCESS

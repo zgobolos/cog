@@ -1590,6 +1590,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
       'decimal': 'number',
       'boolean': 'boolean',
       'date': 'number',
+      'day': 'number',
       'uuid': 'string',
       'json': 'unknown',
       'jsonb': 'unknown',

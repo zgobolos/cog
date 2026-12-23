@@ -25,7 +25,7 @@ import {
   normalizeExpose,
 } from '../utils/field.utils.ts';
 import { capitalize, escapeTemplateLiteral, toSingleQuotedLiteral, toSnakeCase } from '../utils/string.utils.ts';
-import { isPostGISType } from '../constants.ts';
+import { DAY_MS, isPostGISType } from '../constants.ts';
 import { SpatialUtilsGenerator } from './spatial-utils.generator.ts';
 import { collectEnums, enumVariableName } from '../utils/enum.utils.ts';
 
@@ -213,6 +213,7 @@ export class DrizzleSchemaGenerator {
       'decimal': 'decimal',
       'boolean': 'boolean',
       'date': 'bigint', // Dates are stored as EPOCH milliseconds (bigint)
+      'day': 'bigint', // A day is a date at UTC midnight
       'uuid': 'uuid',
       'json': 'json',
       'jsonb': 'jsonb',
@@ -459,6 +460,7 @@ export class DrizzleSchemaGenerator {
         definition += `boolean('${toSnakeCase(field.name)}')`;
         break;
       case 'date':
+      case 'day':
         // Store dates as EPOCH milliseconds (bigint)
         // mode: 'number' returns JavaScript numbers (safe for EPOCH milliseconds)
         definition += `bigint('${toSnakeCase(field.name)}', { mode: 'number' })`;
@@ -1071,6 +1073,7 @@ export class DrizzleSchemaGenerator {
     // refinements so they are enforced at the API layer (insert + update). Only
     // non-array string/text fields are refined: for array fields the element schema
     // is wrapped in z.array(), where .min()/.max() would constrain array length.
+    // A day field takes UTC midnight only; in an array every element is checked.
     const lengthRefinements = model.fields
       .filter((field) =>
         (field.type === 'string' || field.type === 'text') && !field.array &&
@@ -1082,8 +1085,17 @@ export class DrizzleSchemaGenerator {
         if (field.maxLength !== undefined) checks.push(`.max(${field.maxLength})`);
         return `    ${field.name}: (schema) => schema${checks.join('')},`;
       });
+    const dayMessage = `'has to be a day: UTC midnight in epoch milliseconds'`;
+    const dayRefinements = model.fields
+      .filter((field) => field.type === 'day')
+      .map((field) =>
+        field.array
+          ? `    ${field.name}: (schema) => schema.refine((days) => days.every((day) => day % ${DAY_MS} === 0), ${dayMessage}),`
+          : `    ${field.name}: (schema) => schema.multipleOf(${DAY_MS}, ${dayMessage}),`
+      );
+    const refinements = [...lengthRefinements, ...dayRefinements];
 
-    const refineArg = lengthRefinements.length > 0 ? `, {\n${lengthRefinements.join('\n')}\n  }` : '';
+    const refineArg = refinements.length > 0 ? `, {\n${refinements.join('\n')}\n  }` : '';
 
     code += `export const ${modelNameLower}InsertSchema = createInsertSchema(${modelNameLower}Table${refineArg});\n`;
     code += `export const ${modelNameLower}UpdateSchema = createUpdateSchema(${modelNameLower}Table${refineArg});\n`;

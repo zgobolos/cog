@@ -166,6 +166,7 @@ const operatorsByType: Record<string, FilterOperator[]> = {
   bigint: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'isNull'],
   decimal: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'isNull'],
   date: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'isNull'],
+  day: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'isNull'],
 
   // Boolean
   boolean: ['eq', 'isNull'],

@@ -2,6 +2,16 @@
 
 Releases are git tags (`2.4.0`, no `v` prefix). Versions before 2.3.0 are described in their commit messages.
 
+## 2.8.0
+
+### Added
+
+- The field type `day`: a calendar day as the UTC midnight in epoch milliseconds. Create and update refuse any other
+  moment with a `ZodError` (REST: **400**), in an array every element. The check runs after the `before*` hooks, so a
+  hook can turn a moment into the day of the application's time zone. Column, TypeScript type and filter operators are
+  those of `date`, so a `date` field becomes a `day` without a migration; the README has a query that finds rows holding
+  no day. The OpenAPI document describes it as an integer with `multipleOf`.
+
 ## 2.7.0
 
 ### Added

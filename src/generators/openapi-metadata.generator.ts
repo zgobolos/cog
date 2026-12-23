@@ -5,6 +5,7 @@
  * compact model metadata that can build the spec dynamically at runtime.
  */
 import { EnumDefinition, FieldDefinition, ModelDefinition, RelationshipDefinition } from '../types/model.types.ts';
+import { DAY_MS } from '../constants.ts';
 import { normalizeAccept, normalizeExpose } from '../utils/field.utils.ts';
 import { collectEnums } from '../utils/enum.utils.ts';
 import { toSingularRelationName } from '../utils/string.utils.ts';
@@ -48,6 +49,7 @@ export interface FieldMeta {
   array: boolean;
   enum?: string[];
   maxLength?: number;
+  multipleOf?: number;
   /** Include in response schema */
   exposeRead: boolean;
   /** Include in create input schema */
@@ -153,6 +155,12 @@ export const getModelNames = (): string[] =>
       meta.description = field.description;
     } else if (field.type === 'date') {
       meta.description = 'EPOCH milliseconds';
+    } else if (field.type === 'day') {
+      meta.description = 'Day: UTC midnight in EPOCH milliseconds';
+    }
+
+    if (typeInfo.multipleOf) {
+      meta.multipleOf = typeInfo.multipleOf;
     }
 
     if (typeInfo.enum) {
@@ -198,7 +206,7 @@ export const getModelNames = (): string[] =>
    */
   private getOpenAPIType(
     field: FieldDefinition,
-  ): { type: string; format?: string; enum?: string[] } {
+  ): { type: string; format?: string; enum?: string[]; multipleOf?: number } {
     // Handle enum fields
     if (field.type === 'enum') {
       let enumValues: string[] = [];
@@ -221,7 +229,7 @@ export const getModelNames = (): string[] =>
       return { type: 'string', enum: enumValues };
     }
 
-    const typeMap: Record<string, { type: string; format?: string }> = {
+    const typeMap: Record<string, { type: string; format?: string; multipleOf?: number }> = {
       'text': { type: 'string' },
       'string': { type: 'string' },
       'integer': { type: 'integer', format: 'int32' },
@@ -229,6 +237,8 @@ export const getModelNames = (): string[] =>
       'decimal': { type: 'number', format: 'double' },
       'boolean': { type: 'boolean' },
       'date': { type: 'integer', format: 'int64' },
+      // Not format 'date', which is a string such as 2026-01-31
+      'day': { type: 'integer', format: 'int64', multipleOf: DAY_MS },
       'uuid': { type: 'string', format: 'uuid' },
       'json': { type: 'object' },
       'jsonb': { type: 'object' },

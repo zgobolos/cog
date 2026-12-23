@@ -1773,3 +1773,59 @@ Deno.test('generator - rowExists awaits its query per branch', async () => {
     await cleanupModifiers();
   }
 });
+
+Deno.test('generator - a day field takes UTC midnight only', async () => {
+  await cleanupModifiers();
+  try {
+    await generateWithModels([{
+      name: 'Holder',
+      tableName: 'holder',
+      fields: [
+        modifierIdField,
+        { name: 'dueDay', type: 'day', required: true, defaultValue: 86400000 },
+        { name: 'freeDays', type: 'day', array: true },
+        { name: 'seenAt', type: 'date' },
+      ],
+    }]);
+    const read = (path: string): Promise<string> => Deno.readTextFile(`${MODIFIER_OUTPUT}/${path}`);
+    const schema = await read('schema/holder.schema.ts');
+
+    // Stored like a date, so a date field can become a day without a migration
+    assertEquals(schema.includes("dueDay: bigint('due_day', { mode: 'number' }).notNull().default(86400000)"), true);
+    assertEquals(schema.includes("freeDays: bigint('free_days', { mode: 'number' }).array()"), true);
+
+    // Both schemas check it, in a list every element; a date stays unchecked
+    assertEquals(schema.match(/dueDay: \(schema\) => schema\.multipleOf\(86400000, /g)?.length, 2);
+    assertEquals(schema.match(/freeDays: \(schema\) =>\s*schema\.refine\(\(days\) => days\.every\(/g)?.length, 2);
+    assertEquals(schema.includes('seenAt: (schema)'), false);
+
+    const metadata = await read('rest/openapi-metadata.ts');
+    assertEquals(metadata.match(/multipleOf["']?: 86400000/g)?.length, 2);
+    assertEquals((await read('rest/openapi.ts')).includes('schema.multipleOf = field.multipleOf;'), true);
+
+    const filters = await read('utils/filter.utils.ts');
+    const operators = (type: string): string | undefined => filters.match(new RegExp(`\\n  ${type}: (\\[.*\\]),`))?.[1];
+    assertEquals(operators('day') !== undefined && operators('day') === operators('date'), true);
+  } finally {
+    await cleanupModifiers();
+  }
+});
+
+Deno.test('parser - a day default has to be a day', async () => {
+  const dayField = (extra: Record<string, unknown>): Record<string, unknown> => ({
+    name: 'Holder',
+    tableName: 'holder',
+    fields: [modifierIdField, { name: 'dueDay', type: 'day', ...extra }],
+  });
+  await cleanupModifiers();
+  try {
+    for (const extra of [{ defaultValue: 1 }, { defaultValue: '2026-12-23' }, { array: true, defaultValue: [0, 5] }]) {
+      await assertRejects(() => generateWithModels([dayField(extra)]), Error, 'validation errors');
+    }
+    for (const extra of [{ defaultValue: 0 }, { array: true, defaultValue: [] }, { defaultSql: 'today_ms()' }]) {
+      await generateWithModels([dayField(extra)]);
+    }
+  } finally {
+    await cleanupModifiers();
+  }
+});

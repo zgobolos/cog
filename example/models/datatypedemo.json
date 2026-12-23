@@ -94,6 +94,15 @@
       "name": "quotedTextField",
       "type": "text",
       "defaultValue": "it's \"quoted\""
+    },
+    {
+      "name": "dayField",
+      "type": "day"
+    },
+    {
+      "name": "dayListField",
+      "type": "day",
+      "array": true
     }
   ],
   "indexes": [

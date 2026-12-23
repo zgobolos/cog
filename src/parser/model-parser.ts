@@ -6,7 +6,7 @@ import {
   ModelDefinition,
   ValidationError,
 } from '../types/model.types.ts';
-import { isPostGISType } from '../constants.ts';
+import { DAY_MS, isPostGISType, isValidDataType } from '../constants.ts';
 import { getDefaultSql } from '../utils/field.utils.ts';
 import { collectEnums } from '../utils/enum.utils.ts';
 import {
@@ -306,7 +306,7 @@ export class ModelParser {
       }
 
       // Validate data type
-      if (!this.isValidDataType(field.type)) {
+      if (!isValidDataType(field.type)) {
         this.errors.push({
           model: modelName,
           field: field.name,
@@ -497,6 +497,17 @@ export class ModelParser {
       return error(`Field '${field.name}' of type '${field.type}' cannot have an array or object defaultValue`);
     }
 
+    if (field.type === 'day' && value !== undefined && value !== null && getDefaultSql(field) === null) {
+      const days: unknown[] = Array.isArray(value) ? value : [value];
+      if (!days.every((day) => Number.isSafeInteger(day) && Number(day) % DAY_MS === 0)) {
+        return error(
+          `Day field '${field.name}' needs a defaultValue at UTC midnight in epoch milliseconds, got ${
+            JSON.stringify(value)
+          }`,
+        );
+      }
+    }
+
     // drizzle-kit reads a json/jsonb default back from the database with JSON.parse, so a function
     // call there makes every later push fail. A JSON defaultValue is emitted as a literal cast.
     const defaultSql = getDefaultSql(field);
@@ -673,34 +684,6 @@ export class ModelParser {
     }
 
     return validatedEnums;
-  }
-
-  /**
-   * Check if a type is valid
-   */
-  private isValidDataType(type: string): boolean {
-    const validTypes = [
-      'text',
-      'string',
-      'integer',
-      'bigint',
-      'decimal',
-      'boolean',
-      'date',
-      'uuid',
-      'json',
-      'jsonb',
-      'enum',
-      'point',
-      'linestring',
-      'polygon',
-      'multipoint',
-      'multilinestring',
-      'multipolygon',
-      'geometry',
-      'geography',
-    ];
-    return validTypes.includes(type);
   }
 
   /**

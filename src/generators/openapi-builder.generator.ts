@@ -218,6 +218,10 @@ const buildFieldSchema = (field: FieldMeta): OpenAPI.SchemaObject => {
     schema.maxLength = field.maxLength;
   }
 
+  if (field.multipleOf) {
+    schema.multipleOf = field.multipleOf;
+  }
+
   // Handle arrays
   if (field.array) {
     return {

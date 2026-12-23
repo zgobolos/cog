@@ -234,7 +234,7 @@ definition.
 | Category   | Types                                                                                                      |
 | ---------- | ---------------------------------------------------------------------------------------------------------- |
 | Primitives | `text`, `string`, `integer`, `bigint`, `decimal`, `boolean`, `uuid`                                        |
-| Date       | `date` - stored as EPOCH milliseconds (`bigint`)                                                           |
+| Date       | `date` - stored as EPOCH milliseconds (`bigint`); `day` - the same, UTC midnight only                      |
 | Structured | `json`, `jsonb`, `enum` (standard or bitwise)                                                              |
 | Spatial    | `point`, `linestring`, `polygon`, `multipoint`, `multilinestring`, `multipolygon`, `geometry`, `geography` |
 | Arrays     | Any type with `"array": true`                                                                              |
@@ -242,6 +242,10 @@ definition.
 **Notes:**
 
 - Date fields: API uses numeric timestamps (e.g., `1704067200000`), stored as `bigint`
+- Day fields: the column, filters and TypeScript type of a `date`. Zod refines the insert and update schema with
+  `multipleOf(DAY_MS)` (an array with a `refine` over its elements), so `before*` hooks can still turn a moment into a
+  day and trusted writes are checked too. No time zone and no database CHECK: a `date` field becomes a `day` without a
+  migration. OpenAPI says `integer` with `multipleOf`, not `format: date`, which is a string
 - Spatial fields: API uses GeoJSON, stored as WKT/EWKB
 - `CREATE EXTENSION IF NOT EXISTS postgis` is emitted into `db/bootstrap.ts` **only** for PostgreSQL and only when at
   least one model declares a spatial field, so a project without spatial fields initializes on a plain PostgreSQL.

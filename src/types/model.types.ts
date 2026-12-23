@@ -11,6 +11,7 @@ export type PrimitiveType =
   | 'decimal'
   | 'boolean'
   | 'date'
+  | 'day' // a calendar day: UTC midnight in epoch milliseconds
   | 'uuid'
   | 'json'
   | 'jsonb'

@@ -39,6 +39,7 @@ export const VALID_DATA_TYPES = [
   'decimal',
   'boolean',
   'date',
+  'day',
   'uuid',
   'json',
   'jsonb',
@@ -101,6 +102,11 @@ export const GENERATED_CODE_DEPENDENCIES: Record<string, GeneratedDependency> = 
   // Not imported by the generated code: drizzle-zod resolves it as a runtime peer dependency
   'zod': { specifier: 'npm:zod@^4.6.7', kind: 'runtime', peerOf: 'drizzle-zod' },
 };
+
+/**
+ * Milliseconds of a day: a 'day' value is a multiple of it, UTC midnight
+ */
+export const DAY_MS = 86_400_000;
 
 /**
  * The rows a list request gets when it names no limit

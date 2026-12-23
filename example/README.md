@@ -46,7 +46,7 @@ AdvancedDemo ──[oneToMany]──→ AdvancedDemo (children)
 
 **Data Types:**
 
-- Primitives: `text`, `string`, `integer`, `bigint`, `decimal`, `boolean`, `date`, `uuid`
+- Primitives: `text`, `string`, `integer`, `bigint`, `decimal`, `boolean`, `date`, `day`, `uuid`
 - Structured: `json`, `jsonb`, `enum` (Status, Priority)
 - Spatial: `point`, `polygon`, `linestring`, `multipoint`, `multilinestring`, `multipolygon`, `geometry`, `geography`
 - Arrays: `string[]`, `integer[]`
@@ -179,6 +179,7 @@ deno task test
 - ✅ Self-referential relationships
 - ✅ Spatial data (Point, Polygon) with GeoJSON
 - ✅ Date fields (EPOCH milliseconds)
+- ✅ Day fields (UTC midnight in EPOCH milliseconds, anything else is refused)
 - ✅ Pagination and ordering
 - ✅ Include queries (eager loading)
 - ✅ Foreign key constraints

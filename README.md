@@ -396,6 +396,7 @@ longer than 63 bytes, a spatial field while PostGIS is off.
 | `boolean`                                                                                     | `boolean`                                  | boolean                                         |
 | `uuid`                                                                                        | `uuid`                                     | string                                          |
 | `date`                                                                                        | `bigint`                                   | number: epoch milliseconds (`Date.getTime()`)   |
+| `day`                                                                                         | `bigint`                                   | number: UTC midnight in epoch milliseconds      |
 | `json`, `jsonb`                                                                               | `json`, `jsonb`                            | any JSON value                                  |
 | `enum`                                                                                        | an enum type, or `integer` with bitwise    | string (the integer with bitwise storage)       |
 | `point`, `linestring`, `polygon`, `multipoint`, `multilinestring`, `multipolygon`, `geometry` | `geometry(<type>, <srid>)`                 | GeoJSON                                         |
@@ -404,6 +405,23 @@ longer than 63 bytes, a spatial field while PostGIS is off.
 Any type becomes an array with `"array": true` (`text[]`, `integer[]`, …). Spatial types need PostGIS on PostgreSQL —
 `db/bootstrap.ts` installs it — and are built into CockroachDB. With `--no-postgis` there is no spatial support, and a
 spatial field makes generation fail.
+
+#### Days
+
+`date` is a moment, `day` a calendar day — a deadline, a birthday, the start of a validity. Its value is the UTC
+midnight of the day, `Date.UTC(2026, 11, 23)` for 23 December 2026, and any other moment answers **400** on create and
+update. In a list (`"array": true`) every element is checked.
+
+Which day a moment belongs to depends on a time zone, and COG knows none: send the day itself, or convert the moment in
+a `beforeCreate`/`beforeUpdate` hook, which runs before the check. The check is part of the domain, not of the database
+— a direct Drizzle write or a `defaultSql` is not checked, nor is the value of a filter.
+
+The column is the one of a `date`, so a `date` field becomes a `day` without a migration. Rows that hold another moment
+stay readable, but writing such a value back is refused; this finds them:
+
+```sql
+SELECT id FROM book WHERE published_at % 86400000 <> 0;
+```
 
 ### Default values
 
@@ -1217,14 +1235,14 @@ A filter is a condition, or an `and`/`or` group of conditions and groups:
 }
 ```
 
-| Field type                             | Operators                                                    |
-| -------------------------------------- | ------------------------------------------------------------ |
-| `string`, `text`                       | `eq`, `neq`, `like`, `ilike`, `in`, `nin`, `isNull`          |
-| `integer`, `bigint`, `decimal`, `date` | `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `nin`, `isNull` |
-| `boolean`                              | `eq`, `isNull`                                               |
-| `uuid`, `enum`                         | `eq`, `neq`, `in`, `nin`, `isNull`                           |
-| `json`, `jsonb`, spatial               | `isNull`                                                     |
-| any array field                        | `contains`, `overlaps`, `isNull`                             |
+| Field type                                    | Operators                                                    |
+| --------------------------------------------- | ------------------------------------------------------------ |
+| `string`, `text`                              | `eq`, `neq`, `like`, `ilike`, `in`, `nin`, `isNull`          |
+| `integer`, `bigint`, `decimal`, `date`, `day` | `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`, `nin`, `isNull` |
+| `boolean`                                     | `eq`, `isNull`                                               |
+| `uuid`, `enum`                                | `eq`, `neq`, `in`, `nin`, `isNull`                           |
+| `json`, `jsonb`, spatial                      | `isNull`                                                     |
+| any array field                               | `contains`, `overlaps`, `isNull`                             |
 
 `in`, `nin`, `contains` and `overlaps` take an array; `like` and `ilike` take a SQL pattern with `%` and `_`;
 `isNull: true` matches `NULL` and `isNull: false` everything else; dates compare as epoch milliseconds.
@@ -1249,7 +1267,8 @@ malformed filter, a hidden or create-only field, or an operator the field type d
 ### Request and response format
 
 - Bodies are JSON; every response wraps its payload in `data`.
-- `date` fields and timestamps are epoch milliseconds, `decimal` values strings, `bigint` values numbers.
+- `date` fields and timestamps are epoch milliseconds, `day` fields the UTC midnight of the day, `decimal` values
+  strings, `bigint` values numbers.
 - Spatial fields are GeoJSON in both directions: `{ "type": "Point", "coordinates": [19.04, 47.49] }`.
 - Hidden fields never appear; create-only fields appear in the create response only.
 - Relations loaded with `include` appear under their name — an object or `null`, or an array; soft-deleted rows are left
