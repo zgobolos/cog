@@ -12,7 +12,7 @@
  * Usage: deno task test:integration
  */
 
-import { assert, assertEquals, assertExists, assertMatch } from '@std/assert';
+import { assert, assertEquals, assertExists, assertMatch, assertThrows } from '@std/assert';
 import { and, eq, lt, type SQL } from 'drizzle-orm';
 import {
   type AcceptanceTestEntity,
@@ -32,6 +32,7 @@ import {
   getSQL,
   type IDCard,
   InvalidFilterException,
+  InvalidIdException,
   type KeyedNote,
   KeyedNoteDomain,
   keyednoteDomain,
@@ -53,6 +54,7 @@ import {
   withTransaction,
   type WriteHookMeta,
 } from '../generated/index.ts';
+import { canonicalId } from '../generated/domain/junction.utils.ts';
 import { hiddenIds, hookCalls, junctionProbe } from '../src/hook-probe.ts';
 import { type ServerHandle, startServer } from '../src/main.ts';
 
@@ -2577,8 +2579,8 @@ async function runTests(): Promise<void> {
     const [a, b] = await createTags(2);
     const parent = await createLinkedParent([a]);
     junctionProbe.refusedTagIds.add(a).add(b);
-    // PostgreSQL reads all of these as the same UUID, a hook that compares strings does not
-    const spellings = (id: string): string[] => [id.toUpperCase(), id.replaceAll('-', ''), `{${id}}`];
+    // PostgreSQL (the URN: CockroachDB) reads all of these as the same UUID, a hook that compares does not
+    const spellings = (id: string): string[] => [id.toUpperCase(), id.replaceAll('-', ''), `{${id}}`, `urn:uuid:${id}`];
     const answers: number[] = [];
     for (const [index, source] of spellings(parent).entries()) {
       const path = `/api/softdeleteparent/${encodeURIComponent(source)}`;
@@ -2611,7 +2613,32 @@ async function runTests(): Promise<void> {
     assertEquals(await linkedTags(parent), [a]);
   });
 
-  await junctionCase('32.17 A source hidden while a replace waits for its lock stays unchanged', async () => {
+  await junctionCase('32.17 An id that is no key of its type is refused before any hook runs', async () => {
+    const [a] = await createTags(1);
+    const parent = await createLinkedParent([a]);
+    const answers: number[] = [];
+    for (const id of ['', 'not-a-uuid', ` ${a}`, `${a}0`]) {
+      for (const method of ['POST', 'DELETE']) {
+        answers.push((await REQUEST(method, `/api/softdeleteparent/${parent}/tag`, { id })).status);
+      }
+      for (const method of ['POST', 'DELETE', 'PUT']) {
+        answers.push((await REQUEST(method, `/api/softdeleteparent/${parent}/tagList`, { ids: [id] })).status);
+      }
+    }
+    answers.push((await REQUEST('PUT', '/api/softdeleteparent/not-a-uuid/tagList', { ids: [] })).status);
+    assertEquals(answers, answers.map(() => 400));
+    assertEquals(await linkedTags(parent), [a]);
+    assertEquals(tagHooks(parent), []);
+
+    // Integer keys have several spellings as well; a text key has one
+    assertEquals(['5', '05', '-0'].map((id) => canonicalId(id, keyednoteTable.views)), ['5', '5', '0']);
+    for (const id of ['', '+5', ' 5', '0x5', '5_0', '5.0']) {
+      assertThrows(() => canonicalId(id, keyednoteTable.views), InvalidIdException);
+    }
+    assertEquals(canonicalId('My-Slug', keyednoteTable.slug), 'My-Slug');
+  });
+
+  await junctionCase('32.18 A source hidden while a replace waits for its lock stays unchanged', async () => {
     const [a, b] = await createTags(2);
     const parent = await createLinkedParent([a]);
     const waiting = await withTransaction(async (tx) => {

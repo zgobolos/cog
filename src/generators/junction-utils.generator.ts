@@ -9,6 +9,7 @@ export class JunctionUtilsGenerator {
     return `import { eq, and, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable, TableConfig } from 'drizzle-orm/pg-core';
 import { withoutTransaction, runAfterCommit, type DbTransaction } from '../db/database.ts';
+import { InvalidIdException } from './exceptions.ts';
 import type { JunctionTableHooks, DomainHookContext } from './hooks.types.ts';
 
 /**
@@ -206,20 +207,28 @@ export const removeManyJunctions = async <
 };
 
 /**
- * An id as the database spells it. PostgreSQL reads a UUID in upper case, without hyphens or in braces, but
- * returns one form. The visibility check, the hooks and the SQL all have to get that form: a hook comparing
- * ids would otherwise not recognize a row the database does.
+ * An id as the database spells it. A UUID may arrive in upper case, without hyphens, in braces or as a URN,
+ * an integer with leading zeros, and the database reads each as the same row. The visibility check, the
+ * hooks and the SQL all have to get one form: a hook comparing ids would otherwise not recognize a row the
+ * database does. What is not a known spelling is refused, not passed on for the database to interpret.
  */
 export const canonicalId = (id: unknown, column: PgColumn): string => {
   const text = String(id);
-  if (column.getSQLType() !== 'uuid') {
-    return text;
+  const type = column.getSQLType();
+  if (type === 'uuid') {
+    const digits = text.replace(/^urn:uuid:/i, '').replace(/[{}-]/g, '').toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(digits)) {
+      throw new InvalidIdException(\`\${text} is not a UUID\`);
+    }
+    return digits.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
   }
-  const digits = text.replace(/[{}-]/g, '').toLowerCase();
-  // Not a UUID: left as it is, for the database to refuse
-  return /^[0-9a-f]{32}$/.test(digits)
-    ? digits.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
-    : text;
+  if (type === 'integer' || type === 'bigint') {
+    if (!/^-?[0-9]+$/.test(text)) {
+      throw new InvalidIdException(\`\${text} is not an integer\`);
+    }
+    return BigInt(text).toString();
+  }
+  return text;
 };
 
 /**

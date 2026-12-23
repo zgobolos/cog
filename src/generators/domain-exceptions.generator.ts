@@ -51,6 +51,17 @@ export class InvalidFilterException extends DomainException {
 }
 
 /**
+ * Thrown when an id of a relation write cannot be one of the key's type, a UUID or an integer
+ * Typically maps to HTTP 400 Bad Request
+ */
+export class InvalidIdException extends DomainException {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidIdException';
+  }
+}
+
+/**
  * Thrown when a conditional update (options.onlyIf) finds its row, but the row does not match the
  * condition - another writer got there first, or the state no longer allows the change.
  * Typically maps to HTTP 409 Conflict

@@ -14,9 +14,10 @@ these endpoints is affected; regenerate with 2.6.0.
 - **Writes did not check row visibility.** `add…`, `remove…` and `set…` skipped the read hooks that `get<Relation>`
   runs, so an application that scopes rows with them (tenants, row-level visibility) had no protection on these
   endpoints.
-- **Junction hooks got the ids as the caller spelled them.** PostgreSQL reads a UUID in upper case, without hyphens or
-  in braces as the same one, so a hook that refuses certain ids by comparing them could be bypassed. The hooks now get
-  the form the database returns.
+- **Junction hooks got the ids as the caller spelled them.** A UUID in upper case, without hyphens or in braces is the
+  same row to the database, so a hook that refuses certain ids by comparing them could be bypassed. The hooks now get
+  the form the database returns, and an id that is no UUID or integer, as the key requires, throws the new
+  `InvalidIdException` (REST: **400**).
 
 ### Changed (breaking)
 

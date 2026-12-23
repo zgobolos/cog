@@ -329,9 +329,11 @@ handlers, they pass the request context (`c.var`) to the domain, so junction hoo
   unguarded. The source row is locked first (`rowExists(id, tx, true)`) and checked second: a replace that waited for
   the lock has to decide on the row as it is now. Locking the links alone would not stop another replace from inserting
   new ones, and two concurrent replaces would both survive.
-- `canonicalId` gives an id the form the database returns: PostgreSQL also reads a UUID in upper case, without hyphens
-  or in braces. Every relation write converts both sides once and uses that value for the check, the hooks and the SQL -
-  with the raw value a hook that compares ids would miss a row the database recognizes.
+- `canonicalId` gives an id the form the database returns: a UUID is also read in upper case, without hyphens, in braces
+  or (CockroachDB) as a URN, an integer with leading zeros. Every relation write converts both sides once and uses that
+  value for the check, the hooks and the SQL - with the raw value a hook that compares ids would miss a row the database
+  recognizes. A UUID or integer key it does not recognize is an `InvalidIdException` (400), so no unknown spelling
+  reaches a hook or the database.
 - REST: `requireId`/`requireIds`/`optionalIds` refuse ids that are not strings (400). A `PUT` needs the `ids` array; a
   missing one is not an empty list.
 - `beforeAddJunction`/`beforeRemoveJunction` get `meta: JunctionHookMeta { tx }`, like the `before*` write hooks.
@@ -441,6 +443,7 @@ parse) throws `ZodError`. REST layer (`handleDomainException`) converts these to
 | -------------------------- | ----------- |
 | `NotFoundException`        | 404         |
 | `InvalidFilterException`   | 400         |
+| `InvalidIdException`       | 400         |
 | `ConditionFailedException` | 409         |
 | `ZodError`                 | 400         |
 | Malformed JSON body        | 400         |

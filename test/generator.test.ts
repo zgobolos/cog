@@ -1651,6 +1651,13 @@ Deno.test('generator - many-to-many writes run their hooks and check row visibil
     // A replace without an ids array is refused rather than read as an empty list
     const rest = await read('rest/article.rest.ts');
     assertEquals((rest.match(/requireIds\(body\)/g) ?? []).length, 1, 'relatedList has no replace endpoint');
+    // An unknown spelling of a key is refused, not passed on, and answers 400
+    assertEquals((junction.match(/throw new InvalidIdException\(/g) ?? []).length, 2);
+    const restHelpers = await read('rest/helpers.ts');
+    assertEquals(
+      /if \(error instanceof InvalidIdException\) \{\s*\n\s*throw new HTTPException\(400/.test(restHelpers),
+      true,
+    );
     // Ids that are not strings do not reach the domain
     assertEquals(/= body\.ids?\b/.test(rest), false);
 

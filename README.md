@@ -1098,16 +1098,17 @@ without a transaction starts its after-hook right away.
 
 ### Errors
 
-| Thrown                      | Typically by                                 | The REST API answers                                   |
-| --------------------------- | -------------------------------------------- | ------------------------------------------------------ |
-| `ZodError`                  | input validation                             | **400**, the validation issues as the message          |
-| `NotFoundException`         | update or delete of a missing or deleted row | **404**                                                |
-| `InvalidFilterException`    | a filter the domain cannot apply             | **400**                                                |
-| `ConditionFailedException`  | an `update` whose `onlyIf` the row fails     | **409**                                                |
-| a database constraint error | the database                                 | **400** or **409** — see [Status codes](#status-codes) |
-| `HTTPException` (Hono)      | your hooks                                   | its own status, passed through unchanged               |
-| `DomainException`           | your code                                    | **500**                                                |
-| anything else               |                                              | re-thrown to the app's `onError`, typically **500**    |
+| Thrown                      | Typically by                                                                | The REST API answers                                   |
+| --------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `ZodError`                  | input validation                                                            | **400**, the validation issues as the message          |
+| `NotFoundException`         | update or delete of a missing or deleted row                                | **404**                                                |
+| `InvalidFilterException`    | a filter the domain cannot apply                                            | **400**                                                |
+| `InvalidIdException`        | a relation write with an id that is no UUID or integer, as the key requires | **400**                                                |
+| `ConditionFailedException`  | an `update` whose `onlyIf` the row fails                                    | **409**                                                |
+| a database constraint error | the database                                                                | **400** or **409** — see [Status codes](#status-codes) |
+| `HTTPException` (Hono)      | your hooks                                                                  | its own status, passed through unchanged               |
+| `DomainException`           | your code                                                                   | **500**                                                |
+| anything else               |                                                                             | re-thrown to the app's `onError`, typically **500**    |
 
 To reject a request from a hook with a client status — 403, 409, 422 — throw Hono's `HTTPException`. Import the
 exceptions from `./generated/index.ts`.
