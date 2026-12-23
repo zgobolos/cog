@@ -2573,6 +2573,59 @@ async function runTests(): Promise<void> {
     assertEquals(relationPaths('department'), [], 'a oneToMany relation has no endpoint');
   });
 
+  await junctionCase('32.15 The hooks get the ids as the database spells them, however they were sent', async () => {
+    const [a, b] = await createTags(2);
+    const parent = await createLinkedParent([a]);
+    junctionProbe.refusedTagIds.add(a).add(b);
+    // PostgreSQL reads all of these as the same UUID, a hook that compares strings does not
+    const spellings = (id: string): string[] => [id.toUpperCase(), id.replaceAll('-', ''), `{${id}}`];
+    const answers: number[] = [];
+    for (const [index, source] of spellings(parent).entries()) {
+      const path = `/api/softdeleteparent/${encodeURIComponent(source)}`;
+      const [added, removed] = [spellings(b)[index], spellings(a)[index]];
+      answers.push((await REQUEST('POST', `${path}/tag`, { id: added })).status);
+      answers.push((await REQUEST('POST', `${path}/tagList`, { ids: [added] })).status);
+      answers.push((await REQUEST('DELETE', `${path}/tag`, { id: removed })).status);
+      answers.push((await REQUEST('DELETE', `${path}/tagList`, { ids: [removed] })).status);
+      answers.push((await REQUEST('PUT', `${path}/tagList`, { ids: [added] })).status);
+    }
+    assertEquals(answers, answers.map(() => 403), 'every spelling is refused');
+    assertEquals(await linkedTags(parent), [a]);
+    assertEquals(tagHooks(parent).length, answers.length * 2, 'the source id is spelled the same way too');
+  });
+
+  await junctionCase('32.16 Ids that are not strings are a 400', async () => {
+    const [a, b] = await createTags(2);
+    const parent = await createLinkedParent([a]);
+    const answers: number[] = [];
+    for (const body of [{}, { id: null }, { id: 5 }, { id: [b] }, { id: { b } }]) {
+      answers.push((await REQUEST('POST', `/api/softdeleteparent/${parent}/tag`, body)).status);
+      answers.push((await REQUEST('DELETE', `/api/softdeleteparent/${parent}/tag`, body)).status);
+    }
+    for (const body of [{ ids: b }, { ids: [5] }, { ids: [[b]] }, { ids: [null] }]) {
+      for (const method of ['POST', 'DELETE', 'PUT']) {
+        answers.push((await REQUEST(method, `/api/softdeleteparent/${parent}/tagList`, body)).status);
+      }
+    }
+    assertEquals(answers, answers.map(() => 400));
+    assertEquals(await linkedTags(parent), [a]);
+  });
+
+  await junctionCase('32.17 A source hidden while a replace waits for its lock stays unchanged', async () => {
+    const [a, b] = await createTags(2);
+    const parent = await createLinkedParent([a]);
+    const waiting = await withTransaction(async (tx) => {
+      // Holds the row lock the replace needs, and hides the row before letting go of it
+      await softdeleteparentDomain.update(parent, { name: junctionLabel }, tx);
+      const replace = REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [b] });
+      await sleep(300);
+      hiddenIds.add(parent);
+      return { replace };
+    });
+    assertEquals((await waiting.replace).status, 404, 'the check sees the row as it is under the lock');
+    assertEquals(await linkedTags(parent), [a]);
+  });
+
   await rawSql`
     DELETE FROM soft_delete_parent_soft_delete_tag WHERE soft_delete_parent_id IN
       (SELECT id FROM soft_delete_parent WHERE name = ${junctionLabel})

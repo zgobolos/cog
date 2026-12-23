@@ -1611,11 +1611,13 @@ Deno.test('generator - many-to-many writes run their hooks and check row visibil
     assertEquals(deletes.length, 1);
     assertEquals(/and\(\s*eq\(sourceCol[^\n]*\n\s*eq\(targetCol/.test(deletes.join('')), true);
 
-    // A replace checks the source, locks it, then removes and adds the difference through the hooks
+    // A replace locks the source before it checks it - one that had to wait must not decide on the row as it
+    // was before - then removes and adds the difference through the hooks
     const replace = domain.slice(domain.indexOf('async setLabelList('), domain.indexOf('async hasLabel('));
     const steps = [
-      'await this.assertVisible(id, tx, context);',
-      'await this.rowExists(id, tx, true)',
+      'const sourceId = canonicalId(id, articleTable.slug);',
+      'await this.rowExists(sourceId, tx, true)',
+      'await this.assertVisible(sourceId, tx, context);',
       'await diffJunctions(',
       'await this.assertLabelListVisible(added, tx, context);',
       'await removeManyJunctions(',
@@ -1628,7 +1630,9 @@ Deno.test('generator - many-to-many writes run their hooks and check row visibil
     for (const method of ['addLabel', 'addLabelList', 'removeLabel', 'removeLabelList']) {
       const start = domain.indexOf(`async ${method}(`);
       const body = domain.slice(start, domain.indexOf('\n  }', start));
-      assertEquals(body.includes('await this.assertVisible(id, tx, context);'), true, method);
+      assertEquals(body.includes('await this.assertVisible(sourceId, tx, context);'), true, method);
+      // The check, the hooks and the SQL get one spelling of the ids
+      assertEquals(/JunctionConfig,\s*sourceId,\s*targetIds?,/.test(body), true, method);
       assertEquals(body.includes('await this.assertLabelListVisible('), method.startsWith('add'), method);
     }
 
@@ -1647,6 +1651,8 @@ Deno.test('generator - many-to-many writes run their hooks and check row visibil
     // A replace without an ids array is refused rather than read as an empty list
     const rest = await read('rest/article.rest.ts');
     assertEquals((rest.match(/requireIds\(body\)/g) ?? []).length, 1, 'relatedList has no replace endpoint');
+    // Ids that are not strings do not reach the domain
+    assertEquals(/= body\.ids?\b/.test(rest), false);
 
     // The OpenAPI metadata names the endpoints that exist
     const metadata = await read('rest/openapi-metadata.ts');

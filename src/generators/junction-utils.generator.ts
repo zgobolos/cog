@@ -206,12 +206,27 @@ export const removeManyJunctions = async <
 };
 
 /**
- * The distinct ids as the database spells them. PostgreSQL reads a UUID in any case but returns it in
- * lower case, so ids that came from outside have to be folded before they are compared with stored ones.
+ * An id as the database spells it. PostgreSQL reads a UUID in upper case, without hyphens or in braces, but
+ * returns one form. The visibility check, the hooks and the SQL all have to get that form: a hook comparing
+ * ids would otherwise not recognize a row the database does.
+ */
+export const canonicalId = (id: unknown, column: PgColumn): string => {
+  const text = String(id);
+  if (column.getSQLType() !== 'uuid') {
+    return text;
+  }
+  const digits = text.replace(/[{}-]/g, '').toLowerCase();
+  // Not a UUID: left as it is, for the database to refuse
+  return /^[0-9a-f]{32}$/.test(digits)
+    ? digits.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+    : text;
+};
+
+/**
+ * The distinct ids as the database spells them
  */
 export const canonicalIds = (ids: readonly unknown[], column: PgColumn): string[] => {
-  const isUuid = column.getSQLType() === 'uuid';
-  return [...new Set(ids.map((id) => isUuid ? String(id).toLowerCase() : String(id)))];
+  return [...new Set(ids.map((id) => canonicalId(id, column)))];
 };
 
 /**

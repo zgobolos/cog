@@ -326,11 +326,14 @@ handlers, they pass the request context (`c.var`) to the domain, so junction hoo
 - `set<Relation>` is a difference: `diffJunctions` compares the locked links with the requested ids, then
   `removeManyJunctions` and `addManyJunctions` run the hooks per link; a link in both is not touched, and only added
   targets have to be visible. It used to delete all links of the source without a remove hook, so `ids: []` was
-  unguarded. The source row is locked first (`rowExists(id, tx, true)`): locking the links alone does not stop another
-  replace from inserting new ones, and two concurrent replaces would both survive.
-- `canonicalIds` folds outside ids before comparing: PostgreSQL returns a UUID in lower case, clients may send upper
-  case.
-- REST `PUT` goes through `requireIds`: a body without an `ids` array is a 400, not an empty list.
+  unguarded. The source row is locked first (`rowExists(id, tx, true)`) and checked second: a replace that waited for
+  the lock has to decide on the row as it is now. Locking the links alone would not stop another replace from inserting
+  new ones, and two concurrent replaces would both survive.
+- `canonicalId` gives an id the form the database returns: PostgreSQL also reads a UUID in upper case, without hyphens
+  or in braces. Every relation write converts both sides once and uses that value for the check, the hooks and the SQL -
+  with the raw value a hook that compares ids would miss a row the database recognizes.
+- REST: `requireId`/`requireIds`/`optionalIds` refuse ids that are not strings (400). A `PUT` needs the `ids` array; a
+  missing one is not an empty list.
 - `beforeAddJunction`/`beforeRemoveJunction` get `meta: JunctionHookMeta { tx }`, like the `before*` write hooks.
 
 The target's primary key comes from `getPrimaryKeyName` everywhere (includes, `get<Relation>`, `schema/relations.ts`);

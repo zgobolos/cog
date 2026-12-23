@@ -14,6 +14,9 @@ these endpoints is affected; regenerate with 2.6.0.
 - **Writes did not check row visibility.** `add…`, `remove…` and `set…` skipped the read hooks that `get<Relation>`
   runs, so an application that scopes rows with them (tenants, row-level visibility) had no protection on these
   endpoints.
+- **Junction hooks got the ids as the caller spelled them.** PostgreSQL reads a UUID in upper case, without hyphens or
+  in braces as the same one, so a hook that refuses certain ids by comparing them could be bypassed. The hooks now get
+  the form the database returns.
 
 ### Changed (breaking)
 
@@ -23,7 +26,7 @@ these endpoints is affected; regenerate with 2.6.0.
 - A replace is a difference: the remove hooks run for every link it removes, and no hook runs for a link that stays -
   those used to be deleted and inserted again, with add hooks. Duplicate ids count once; they used to answer **409**.
 - `PUT /<model>/:id/<relation>List` without an `ids` array answers **400**. A missing or misspelled field used to remove
-  every link.
+  every link. On every relation write, ids that are not strings answer **400**.
 - Relation writes run the read hooks of the source, and of the target when adding, after-hooks included. Server code
   that calls these methods without a `context` meets what those hooks require.
 - `beforeAddJunction` and `beforeRemoveJunction` get a trailing `meta` with the open transaction, `meta.tx`. Code that

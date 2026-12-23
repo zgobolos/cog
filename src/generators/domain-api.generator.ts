@@ -289,7 +289,7 @@ export interface JunctionTableHooks<DomainEnvVars extends Record<string, unknown
 
     // Junction utility imports for many-to-many relationships
     const junctionUtilImports = hasManyToMany
-      ? `import { addJunctionWithHooks, removeJunctionWithHooks, addManyJunctions, removeManyJunctions, canonicalIds, diffJunctions, hasJunction } from './junction.utils.ts';`
+      ? `import { addJunctionWithHooks, removeJunctionWithHooks, addManyJunctions, removeManyJunctions, canonicalId, canonicalIds, diffJunctions, hasJunction } from './junction.utils.ts';`
       : '';
 
     return `${drizzleImports}
@@ -1367,6 +1367,8 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         const targetDomain = rel.target === model.name ? 'this' : `${targetNameLower}Domain`;
         const targetTable = `${(rel.target === model.name ? model.name : rel.target).toLowerCase()}Table`;
         const targetPk = this.targetPrimaryKeyName(rel);
+        const sourceTable = `${model.name.toLowerCase()}Table`;
+        const sourcePk = getPrimaryKeyName(model);
 
         methods.push(`
   // Junction config for ${relName}
@@ -1431,12 +1433,14 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
    * Add ${singularRelName} to ${model.name}. Both sides have to be visible to the caller (NotFoundException)
    */
   async add${SingularRelName}(id: string, ${targetNameLower}Id: string, rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
-    await this.assertVisible(id, tx, context);
-    await this.assert${RelName}Visible([${targetNameLower}Id], tx, context);
+    const sourceId = canonicalId(id, ${sourceTable}.${sourcePk});
+    const targetId = canonicalId(${targetNameLower}Id, ${targetTable}.${targetPk});
+    await this.assertVisible(sourceId, tx, context);
+    await this.assert${RelName}Visible([targetId], tx, context);
     return await addJunctionWithHooks(
       this.${junctionConfigVar},
-      id,
-      ${targetNameLower}Id,
+      sourceId,
+      targetId,
       rawInput,
       tx,
       this.${relName}JunctionHooks,
@@ -1448,12 +1452,14 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
    * Add multiple ${relName} to ${model.name}. Both sides have to be visible to the caller (NotFoundException)
    */
   async add${RelName}(id: string, ${targetNameLower}Ids: string[], rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
-    await this.assertVisible(id, tx, context);
-    await this.assert${RelName}Visible(${targetNameLower}Ids, tx, context);
+    const sourceId = canonicalId(id, ${sourceTable}.${sourcePk});
+    const targetIds = ${targetNameLower}Ids.map((targetId) => canonicalId(targetId, ${targetTable}.${targetPk}));
+    await this.assertVisible(sourceId, tx, context);
+    await this.assert${RelName}Visible(targetIds, tx, context);
     return await addManyJunctions(
       this.${junctionConfigVar},
-      id,
-      ${targetNameLower}Ids,
+      sourceId,
+      targetIds,
       rawInput,
       tx,
       this.${relName}JunctionHooks,
@@ -1466,11 +1472,13 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
    * (NotFoundException), the ${targetName} need not be
    */
   async remove${SingularRelName}(id: string, ${targetNameLower}Id: string, rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
-    await this.assertVisible(id, tx, context);
+    const sourceId = canonicalId(id, ${sourceTable}.${sourcePk});
+    const targetId = canonicalId(${targetNameLower}Id, ${targetTable}.${targetPk});
+    await this.assertVisible(sourceId, tx, context);
     return await removeJunctionWithHooks(
       this.${junctionConfigVar},
-      id,
-      ${targetNameLower}Id,
+      sourceId,
+      targetId,
       rawInput,
       tx,
       this.${relName}JunctionHooks,
@@ -1483,11 +1491,13 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
    * (NotFoundException), the ${targetName} need not be
    */
   async remove${RelName}(id: string, ${targetNameLower}Ids: string[], rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
-    await this.assertVisible(id, tx, context);
+    const sourceId = canonicalId(id, ${sourceTable}.${sourcePk});
+    const targetIds = ${targetNameLower}Ids.map((targetId) => canonicalId(targetId, ${targetTable}.${targetPk}));
+    await this.assertVisible(sourceId, tx, context);
     return await removeManyJunctions(
       this.${junctionConfigVar},
-      id,
-      ${targetNameLower}Ids,
+      sourceId,
+      targetIds,
       rawInput,
       tx,
       this.${relName}JunctionHooks,
@@ -1500,16 +1510,19 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
    * ones, each through its hooks. A link that stays is not touched - its ${targetName} need not be visible
    */
   async set${RelName}(id: string, ${targetNameLower}Ids: string[], rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
-    await this.assertVisible(id, tx, context);
-    // Concurrent replaces of the same ${model.name} take turns: the links read below are final until COMMIT
-    if (!(await this.rowExists(id, tx, true))) {
-      throw new NotFoundException(\`${model.name} with id \${id} not found\`);
+    const sourceId = canonicalId(id, ${sourceTable}.${sourcePk});
+    // Lock first, check second: a replace that had to wait decides on the row as it is now, not as it was
+    // before. The lock also makes concurrent replaces of the same ${model.name} take turns, so the links
+    // read below are final until COMMIT
+    if (!(await this.rowExists(sourceId, tx, true))) {
+      throw new NotFoundException(\`${model.name} with id \${sourceId} not found\`);
     }
+    await this.assertVisible(sourceId, tx, context);
 
-    const { removed, added } = await diffJunctions(this.${junctionConfigVar}, id, ${targetNameLower}Ids, tx);
+    const { removed, added } = await diffJunctions(this.${junctionConfigVar}, sourceId, ${targetNameLower}Ids, tx);
     await this.assert${RelName}Visible(added, tx, context);
-    await removeManyJunctions(this.${junctionConfigVar}, id, removed, rawInput, tx, this.${relName}JunctionHooks, context);
-    await addManyJunctions(this.${junctionConfigVar}, id, added, rawInput, tx, this.${relName}JunctionHooks, context);
+    await removeManyJunctions(this.${junctionConfigVar}, sourceId, removed, rawInput, tx, this.${relName}JunctionHooks, context);
+    await addManyJunctions(this.${junctionConfigVar}, sourceId, added, rawInput, tx, this.${relName}JunctionHooks, context);
   }
 
   /**

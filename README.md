@@ -1076,7 +1076,8 @@ several targets calls the hooks once per link. Replacing the list calls the remo
 the add hooks for every link it adds, none for a link that stays. `meta.tx` is the caller's open transaction: a
 `before*` hook reads through it, not through `withoutTransaction()`. The hooks run after the visibility checks described
 under [Methods](#methods), and only for the side they are registered on: when both models declare the relation, register
-them on both. Over REST, junction hooks receive the request context like every other hook.
+them on both. Over REST, junction hooks receive the request context like every other hook. UUIDs in `ids` have the form
+the database returns — lower case, with hyphens — however the caller wrote them.
 
 #### After-hooks and transactions
 

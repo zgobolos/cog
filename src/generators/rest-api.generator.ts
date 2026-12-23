@@ -53,7 +53,7 @@ import { registerCrudRoutes, type CrudConfig } from './crud.factory.ts';`;
     if (hasRelationshipEndpoints) {
       imports += `
 import { withTransaction } from '../db/database.ts';
-import { convertBigIntToNumber, handleDomainException, parseJsonBody, requireIds } from './helpers.ts';`;
+import { convertBigIntToNumber, handleDomainException, optionalIds, parseJsonBody, requireId, requireIds } from './helpers.ts';`;
     }
 
     return `${imports}
@@ -214,15 +214,33 @@ export const parseJsonBody = async <T = Record<string, unknown>>(c: Context): Pr
 };
 
 /**
- * The ids array of a replace request. Without one the request is refused: reading a missing or misspelled
- * field as an empty list would remove every link.
+ * The id of a one-item relation request; anything but a string is refused
  */
-export const requireIds = (body: { ids?: string[] } | null): string[] => {
-  const ids: unknown = body?.ids;
-  if (!Array.isArray(ids)) {
-    throw new HTTPException(400, { message: 'The request body needs an "ids" array' });
+export const requireId = (body: { id?: unknown } | null): string => {
+  const id = body?.id;
+  if (typeof id !== 'string') {
+    throw new HTTPException(400, { message: 'The request body needs an "id" string' });
+  }
+  return id;
+};
+
+/**
+ * The ids of a relation request; anything but an array of strings is refused. For a replace the array is
+ * required: reading a missing or misspelled field as an empty list would remove every link.
+ */
+export const requireIds = (body: { ids?: unknown } | null): string[] => {
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+    throw new HTTPException(400, { message: 'The request body needs an "ids" array of strings' });
   }
   return ids;
+};
+
+/**
+ * The ids of a request to add or remove several: without the field there is nothing to do
+ */
+export const optionalIds = (body: { ids?: unknown } | null): string[] => {
+  return body?.ids === undefined || body.ids === null ? [] : requireIds(body);
 };
 
 /**
@@ -357,8 +375,8 @@ export function handleDomainException(error: unknown, operation?: 'delete'): nev
     this.routes.post('/:id/${relName}', async (c) => {
       try {
         const id = c.req.param('id');
-        const body = await parseJsonBody<{ ids?: string[] }>(c);
-        const ids = body.ids || [];
+        const body = await parseJsonBody<{ ids?: unknown } | null>(c);
+        const ids = optionalIds(body);
 
         await withTransaction(async (tx) => {
           await ${modelNameLower}Domain.add${RelName}(id, ids, body, tx, c.var);
@@ -379,8 +397,8 @@ export function handleDomainException(error: unknown, operation?: 'delete'): nev
     this.routes.post('/:id/${singularRelName}', async (c) => {
       try {
         const id = c.req.param('id');
-        const body = await parseJsonBody<{ id: string }>(c);
-        const relatedId = body.id;
+        const body = await parseJsonBody<{ id?: unknown } | null>(c);
+        const relatedId = requireId(body);
 
         await withTransaction(async (tx) => {
           await ${modelNameLower}Domain.add${SingularRelName}(id, relatedId, body, tx, c.var);
@@ -403,7 +421,7 @@ export function handleDomainException(error: unknown, operation?: 'delete'): nev
     this.routes.put('/:id/${relName}', async (c) => {
       try {
         const id = c.req.param('id');
-        const body = await parseJsonBody<{ ids?: string[] }>(c);
+        const body = await parseJsonBody<{ ids?: unknown } | null>(c);
         const ids = requireIds(body);
 
         await withTransaction(async (tx) => {
@@ -427,8 +445,8 @@ export function handleDomainException(error: unknown, operation?: 'delete'): nev
     this.routes.delete('/:id/${singularRelName}', async (c) => {
       try {
         const id = c.req.param('id');
-        const body = await parseJsonBody<{ id: string }>(c);
-        const relatedId = body.id;
+        const body = await parseJsonBody<{ id?: unknown } | null>(c);
+        const relatedId = requireId(body);
 
         await withTransaction(async (tx) => {
           await ${modelNameLower}Domain.remove${SingularRelName}(id, relatedId, body, tx, c.var);
@@ -449,8 +467,8 @@ export function handleDomainException(error: unknown, operation?: 'delete'): nev
     this.routes.delete('/:id/${relName}', async (c) => {
       try {
         const id = c.req.param('id');
-        const body = await parseJsonBody<{ ids?: string[] }>(c);
-        const ids = body.ids || [];
+        const body = await parseJsonBody<{ ids?: unknown } | null>(c);
+        const ids = optionalIds(body);
 
         await withTransaction(async (tx) => {
           await ${modelNameLower}Domain.remove${RelName}(id, ids, body, tx, c.var);
