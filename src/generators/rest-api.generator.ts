@@ -1,5 +1,5 @@
 import { ModelDefinition } from '../types/model.types.ts';
-import { capitalize } from '../utils/string.utils.ts';
+import { capitalize, toSingularRelationName } from '../utils/string.utils.ts';
 
 /**
  * Generates REST API endpoints for Hono
@@ -53,7 +53,7 @@ import { registerCrudRoutes, type CrudConfig } from './crud.factory.ts';`;
     if (hasRelationshipEndpoints) {
       imports += `
 import { withTransaction } from '../db/database.ts';
-import { convertBigIntToNumber, handleDomainException, parseJsonBody } from './helpers.ts';`;
+import { convertBigIntToNumber, handleDomainException, parseJsonBody, requireIds } from './helpers.ts';`;
     }
 
     return `${imports}
@@ -214,6 +214,18 @@ export const parseJsonBody = async <T = Record<string, unknown>>(c: Context): Pr
 };
 
 /**
+ * The ids array of a replace request. Without one the request is refused: reading a missing or misspelled
+ * field as an empty list would remove every link.
+ */
+export const requireIds = (body: { ids?: string[] } | null): string[] => {
+  const ids: unknown = body?.ids;
+  if (!Array.isArray(ids)) {
+    throw new HTTPException(400, { message: 'The request body needs an "ids" array' });
+  }
+  return ids;
+};
+
+/**
  * Database errors that the request caused rather than the server.
  * Anything not listed here stays a 500: it is a bug or an outage, not a client mistake.
  */
@@ -312,7 +324,7 @@ export function handleDomainException(error: unknown, operation?: 'delete'): nev
         // const targetName = rel.target;
 
         // Derive singular form by removing "List" suffix if present
-        const singularRelName = relName.endsWith('List') ? relName.slice(0, -4) : relName;
+        const singularRelName = toSingularRelationName(relName);
         const SingularRelName = capitalize(singularRelName);
 
         // GET relationship list
@@ -392,7 +404,7 @@ export function handleDomainException(error: unknown, operation?: 'delete'): nev
       try {
         const id = c.req.param('id');
         const body = await parseJsonBody<{ ids?: string[] }>(c);
-        const ids = body.ids || [];
+        const ids = requireIds(body);
 
         await withTransaction(async (tx) => {
           await ${modelNameLower}Domain.set${RelName}(id, ids, body, tx, c.var);

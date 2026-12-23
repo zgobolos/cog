@@ -3,20 +3,29 @@ import { HTTPException } from '@hono/hono/http-exception';
 import { Scalar } from '@scalar/hono-api-reference';
 import { load } from '@std/dotenv';
 import { crypto } from '@std/crypto';
-import { and, isNotNull, type SQL } from 'drizzle-orm';
+import { and, isNotNull, notInArray, type SQL } from 'drizzle-orm';
 import {
   ConditionFailedException,
   type DbTransaction,
   extractRoutes,
   initializeGenerated,
   type QueryOptions,
+  softdeletetagTable,
 } from '../generated/index.ts';
 import type { DomainHookContext } from '../generated/domain/hooks.types.ts';
 import type { Employee, NewEmployee, NewKeyedNote } from '../generated/schema/index.ts';
 import { employeeTable } from '../generated/schema/employee.schema.ts';
 import { buildOpenAPISpec } from '../generated/rest/openapi.ts';
 import type { ExampleEnv } from './context.ts';
-import { recordHook } from './hook-probe.ts';
+import { hiddenIds, junctionProbe, recordHook } from './hook-probe.ts';
+
+/** Records a tagList junction hook with the ids it got, and refuses the tags the tests picked */
+const recordTagHook = (stage: string, ids: Record<string, string>): void => {
+  recordHook(`tagList.${stage}`, ids);
+  if (stage.startsWith('pre') && junctionProbe.refusedTagIds.has(ids.softDeleteTagId)) {
+    throw new HTTPException(403, { message: `Tag ${ids.softDeleteTagId} is refused` });
+  }
+};
 
 export interface ServerConfig {
   port?: number;
@@ -391,6 +400,58 @@ export async function startServer(config: ServerConfig = {}): Promise<ServerHand
           recordHook('keyednote.beforeDelete', { trusted: meta.trusted });
           return Promise.resolve();
         },
+      },
+
+      // Row visibility on many-to-many writes: the read hooks hide the ids the tests put in hiddenIds, and
+      // the junction hooks record which link they were called for
+      softdeleteparent: {
+        postFindById: (_id, result) => Promise.resolve(result && hiddenIds.has(result.id) ? null : result),
+        tagListJunctionHooks: {
+          beforeAddJunction: (ids) => {
+            recordTagHook('beforeAdd', ids);
+            return Promise.resolve(ids);
+          },
+          preAddJunction: async (ids) => {
+            recordTagHook('preAdd', ids);
+            if (junctionProbe.addDelayMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, junctionProbe.addDelayMs));
+            }
+            return { ids };
+          },
+          postAddJunction: (ids) => {
+            recordTagHook('postAdd', ids);
+            return Promise.resolve();
+          },
+          afterAddJunction: (ids) => {
+            recordTagHook('afterAdd', ids);
+            return Promise.resolve();
+          },
+          beforeRemoveJunction: (ids) => {
+            recordTagHook('beforeRemove', ids);
+            return Promise.resolve(ids);
+          },
+          preRemoveJunction: (ids) => {
+            recordTagHook('preRemove', ids);
+            return Promise.resolve({ ids });
+          },
+          postRemoveJunction: (ids) => {
+            recordTagHook('postRemove', ids);
+            return Promise.resolve();
+          },
+          afterRemoveJunction: (ids) => {
+            recordTagHook('afterRemove', ids);
+            return Promise.resolve();
+          },
+        },
+      },
+      softdeletetag: {
+        beforeFindMany: (options) =>
+          Promise.resolve(
+            hiddenIds.size === 0 ? options : {
+              ...options,
+              where: and(options.where as SQL | undefined, notInArray(softdeletetagTable.id, [...hiddenIds])),
+            },
+          ),
       },
     },
   });

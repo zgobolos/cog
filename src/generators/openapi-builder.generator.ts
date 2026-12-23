@@ -73,17 +73,16 @@ export const buildOpenAPISpec = (basePath: string): OpenAPI.Document => {
       spec.paths![\`/\${model.nameLower}/{id}\`] = detailPath;
     }
 
-    // Add relationship paths
+    // Add relationship paths - only many-to-many relations have endpoints of their own
     for (const rel of model.relationships) {
-      if (rel.type === 'oneToMany') {
-        spec.paths![\`/\${model.nameLower}/{id}/\${rel.target.toLowerCase()}List\`] =
-          buildOneToManyPath(model, rel);
-      } else if (rel.type === 'manyToMany') {
-        const targetLower = rel.target.toLowerCase();
-        spec.paths![\`/\${model.nameLower}/{id}/\${targetLower}List\`] =
-          buildManyToManyListPaths(model, rel);
-        spec.paths![\`/\${model.nameLower}/{id}/\${targetLower}List/{\${targetLower}Id}\`] =
-          buildManyToManyDetailPaths(model, rel);
+      if (rel.type !== 'manyToMany') continue;
+      const listPaths = buildManyToManyListPaths(model, rel);
+      if (Object.keys(listPaths).length > 0) {
+        spec.paths![\`/\${model.nameLower}/{id}/\${rel.name}\`] = listPaths;
+      }
+      const itemPaths = buildManyToManyItemPaths(model, rel);
+      if (Object.keys(itemPaths).length > 0) {
+        spec.paths![\`/\${model.nameLower}/{id}/\${rel.singularName}\`] = itemPaths;
       }
     }
   }
@@ -397,181 +396,134 @@ const buildDetailPaths = (model: ModelMeta): OpenAPI.PathItemObject => {
   return paths;
 };
 
-const buildOneToManyPath = (model: ModelMeta, rel: RelationshipMeta): OpenAPI.PathItemObject => ({
-  get: {
-    tags: [model.name],
-    summary: \`Get \${rel.target} list for \${model.name}\`,
-    description: \`Retrieve all \${rel.target} records associated with a \${model.name}\`,
-    operationId: \`get\${model.name}\${rel.target}List\`,
-    parameters: [{ $ref: '#/components/parameters/IdParameter' }],
-    responses: {
-      '200': {
-        description: 'Successful response',
-        content: {
-          'application/json': {
-            schema: { type: 'array', items: { type: 'object' } },
+const capitalizeName = (name: string): string => name.charAt(0).toUpperCase() + name.slice(1);
+
+const RELATED_ID = { type: 'string' as const, format: 'uuid', description: 'ID of the related resource' };
+const RELATED_ID_BODY = {
+  type: 'object' as const,
+  properties: { id: RELATED_ID },
+  required: ['id'],
+};
+const RELATED_IDS_BODY = {
+  type: 'object' as const,
+  properties: { ids: { type: 'array' as const, items: RELATED_ID } },
+  required: ['ids'],
+};
+
+/**
+ * A write on a many-to-many relation: a JSON body with the related ids, answered with a message
+ */
+const buildRelationWrite = (
+  model: ModelMeta,
+  operation: { summary: string; description: string; operationId: string },
+  body: typeof RELATED_ID_BODY | typeof RELATED_IDS_BODY,
+  status: '200' | '201',
+): NonNullable<OpenAPI.PathItemObject['post']> => ({
+  tags: [model.name],
+  ...operation,
+  parameters: [{ $ref: '#/components/parameters/IdParameter' }],
+  requestBody: { required: true, content: { 'application/json': { schema: body } } },
+  responses: {
+    [status]: {
+      description: 'Successful response',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: { data: { type: 'object', properties: { message: { type: 'string' } } } },
           },
         },
       },
-      '404': { $ref: '#/components/responses/NotFound' },
-      '500': { $ref: '#/components/responses/ServerError' },
     },
+    '400': { $ref: '#/components/responses/ValidationError' },
+    '404': { $ref: '#/components/responses/NotFound' },
+    '500': { $ref: '#/components/responses/ServerError' },
   },
 });
 
+/**
+ * /{id}/{relation}: list, add several, replace all, remove several
+ */
 const buildManyToManyListPaths = (model: ModelMeta, rel: RelationshipMeta): OpenAPI.PathItemObject => {
-  const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-  const relNameCap = capitalize(rel.name);
-  const junctionSchema = { type: 'string' as const, format: 'uuid', description: 'ID of the related resource' };
+  const operationName = \`\${model.name}\${capitalizeName(rel.name)}\`;
+  const paths: OpenAPI.PathItemObject = {};
 
-  return {
-    get: {
+  if (rel.endpoints?.get) {
+    paths.get = {
       tags: [model.name],
       summary: \`Get \${rel.name} for \${model.name}\`,
-      description: \`Retrieve all \${rel.name} associated with a \${model.name}\`,
-      operationId: \`get\${model.name}\${relNameCap}\`,
+      description: \`Retrieve the \${rel.name} of a \${model.name}\`,
+      operationId: \`get\${operationName}\`,
       parameters: [{ $ref: '#/components/parameters/IdParameter' }],
       responses: {
         '200': {
           description: 'Successful response',
           content: {
             'application/json': {
-              schema: { type: 'array', items: { $ref: \`#/components/schemas/\${rel.target}\` } },
+              schema: {
+                type: 'object',
+                properties: {
+                  data: { type: 'array', items: { $ref: \`#/components/schemas/\${rel.target}\` } },
+                },
+              },
             },
           },
         },
         '404': { $ref: '#/components/responses/NotFound' },
         '500': { $ref: '#/components/responses/ServerError' },
       },
-    },
-    post: {
-      tags: [model.name],
+    };
+  }
+  if (rel.endpoints?.add) {
+    paths.post = buildRelationWrite(model, {
       summary: \`Add \${rel.name} to \${model.name}\`,
-      description: \`Add multiple \${rel.name} to a \${model.name}\`,
-      operationId: \`add\${model.name}\${relNameCap}\`,
-      parameters: [{ $ref: '#/components/parameters/IdParameter' }],
-      requestBody: {
-        required: true,
-        content: {
-          'application/json': {
-            schema: {
-              type: 'object',
-              properties: {
-                [rel.name]: { type: 'array', items: junctionSchema, description: \`Array of \${rel.name} IDs\` },
-              },
-              required: [rel.name],
-            },
-          },
-        },
-      },
-      responses: {
-        '201': {
-          description: 'Added successfully',
-          content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } },
-        },
-        '404': { $ref: '#/components/responses/NotFound' },
-        '500': { $ref: '#/components/responses/ServerError' },
-      },
-    },
-    put: {
-      tags: [model.name],
-      summary: \`Replace \${rel.name} for \${model.name}\`,
-      description: \`Replace all \${rel.name} for a \${model.name}\`,
-      operationId: \`set\${model.name}\${relNameCap}\`,
-      parameters: [{ $ref: '#/components/parameters/IdParameter' }],
-      requestBody: {
-        required: true,
-        content: {
-          'application/json': {
-            schema: {
-              type: 'object',
-              properties: {
-                [rel.name]: { type: 'array', items: junctionSchema, description: \`Array of \${rel.name} IDs\` },
-              },
-              required: [rel.name],
-            },
-          },
-        },
-      },
-      responses: {
-        '200': {
-          description: 'Updated successfully',
-          content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } },
-        },
-        '404': { $ref: '#/components/responses/NotFound' },
-        '500': { $ref: '#/components/responses/ServerError' },
-      },
-    },
-    delete: {
-      tags: [model.name],
+      description: \`Add several \${rel.name} to a \${model.name}. Every id has to exist and be visible to the caller\`,
+      operationId: \`add\${operationName}\`,
+    }, RELATED_IDS_BODY, '201');
+  }
+  if (rel.endpoints?.replace) {
+    paths.put = buildRelationWrite(model, {
+      summary: \`Replace \${rel.name} of \${model.name}\`,
+      description:
+        \`Make the \${rel.name} of a \${model.name} exactly the given ids; an empty array removes all of them\`,
+      operationId: \`set\${operationName}\`,
+    }, RELATED_IDS_BODY, '200');
+  }
+  if (rel.endpoints?.remove) {
+    paths.delete = buildRelationWrite(model, {
       summary: \`Remove \${rel.name} from \${model.name}\`,
-      description: \`Remove multiple \${rel.name} from a \${model.name}\`,
-      operationId: \`remove\${model.name}\${relNameCap}\`,
-      parameters: [{ $ref: '#/components/parameters/IdParameter' }],
-      requestBody: {
-        required: true,
-        content: {
-          'application/json': {
-            schema: {
-              type: 'object',
-              properties: { ids: { type: 'array', items: { type: 'string', format: 'uuid' } } },
-            },
-          },
-        },
-      },
-      responses: {
-        '200': {
-          description: 'Removed successfully',
-          content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } },
-        },
-        '404': { $ref: '#/components/responses/NotFound' },
-        '500': { $ref: '#/components/responses/ServerError' },
-      },
-    },
-  };
+      description: \`Remove several \${rel.name} from a \${model.name}\`,
+      operationId: \`remove\${operationName}\`,
+    }, RELATED_IDS_BODY, '200');
+  }
+
+  return paths;
 };
 
-const buildManyToManyDetailPaths = (model: ModelMeta, rel: RelationshipMeta): OpenAPI.PathItemObject => {
-  const targetLower = rel.target.toLowerCase();
+/**
+ * /{id}/{singular relation}: add one, remove one
+ */
+const buildManyToManyItemPaths = (model: ModelMeta, rel: RelationshipMeta): OpenAPI.PathItemObject => {
+  const singularName = rel.singularName ?? rel.name;
+  const operationName = \`One\${capitalizeName(singularName)}\`;
+  const paths: OpenAPI.PathItemObject = {};
 
-  return {
-    post: {
-      tags: [model.name],
-      summary: \`Add a \${rel.target} to \${model.name}\`,
-      description: \`Add a specific \${rel.target} to a \${model.name}\`,
-      operationId: \`add\${model.name}\${rel.target}\`,
-      parameters: [
-        { $ref: '#/components/parameters/IdParameter' },
-        { name: \`\${targetLower}Id\`, in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
-      ],
-      responses: {
-        '201': {
-          description: 'Added successfully',
-          content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } },
-        },
-        '404': { $ref: '#/components/responses/NotFound' },
-        '500': { $ref: '#/components/responses/ServerError' },
-      },
-    },
-    delete: {
-      tags: [model.name],
-      summary: \`Remove a \${rel.target} from \${model.name}\`,
-      description: \`Remove a specific \${rel.target} from a \${model.name}\`,
-      operationId: \`remove\${model.name}\${rel.target}\`,
-      parameters: [
-        { $ref: '#/components/parameters/IdParameter' },
-        { name: \`\${targetLower}Id\`, in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
-      ],
-      responses: {
-        '200': {
-          description: 'Removed successfully',
-          content: { 'application/json': { schema: { type: 'object', properties: { message: { type: 'string' } } } } },
-        },
-        '404': { $ref: '#/components/responses/NotFound' },
-        '500': { $ref: '#/components/responses/ServerError' },
-      },
-    },
-  };
+  if (rel.endpoints?.add) {
+    paths.post = buildRelationWrite(model, {
+      summary: \`Add one \${singularName} to \${model.name}\`,
+      description: \`Add one \${singularName} to a \${model.name}. It has to exist and be visible to the caller\`,
+      operationId: \`add\${model.name}\${operationName}\`,
+    }, RELATED_ID_BODY, '201');
+  }
+  if (rel.endpoints?.remove) {
+    paths.delete = buildRelationWrite(model, {
+      summary: \`Remove one \${singularName} from \${model.name}\`,
+      description: \`Remove one \${singularName} from a \${model.name}\`,
+      operationId: \`remove\${model.name}\${operationName}\`,
+    }, RELATED_ID_BODY, '200');
+  }
+
+  return paths;
 };
 
 // ============================================

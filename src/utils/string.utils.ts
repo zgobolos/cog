@@ -37,3 +37,10 @@ export const toSingleQuotedLiteral = (str: string): string => {
 export const escapeTemplateLiteral = (str: string): string => {
   return str.replace(/[\\`]/g, '\\$&').replace(/\$\{/g, '\\${');
 };
+
+/**
+ * The singular of a relation name, used by its one-item methods and endpoints: skillList -> skill
+ */
+export const toSingularRelationName = (relationName: string): string => {
+  return relationName.endsWith('List') ? relationName.slice(0, -4) : relationName;
+};

@@ -81,3 +81,10 @@ export const getDefaultSql = (field: FieldDefinition): string | null => {
   if (typeof field.defaultValue === 'string' && field.defaultValue.includes('()')) return field.defaultValue;
   return null;
 };
+
+/**
+ * The name of a model's primary key field
+ */
+export const getPrimaryKeyName = (model: ModelDefinition | undefined): string => {
+  return model?.fields.find((field) => field.primaryKey)?.name || 'id';
+};

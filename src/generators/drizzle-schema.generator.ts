@@ -17,6 +17,7 @@ import {
 import {
   getCustomSchema,
   getDefaultSql,
+  getPrimaryKeyName,
   getSoftDeleteColumn,
   hasPostGISFields,
   modelsHavePostGISFields,
@@ -941,13 +942,15 @@ export class DrizzleSchemaGenerator {
     model: ModelDefinition,
     rel: RelationshipDefinition,
   ): string {
+    const targetPk = getPrimaryKeyName(this.models.find((target) => target.name === rel.target));
+
     switch (rel.type) {
       case 'oneToMany':
         return `  ${rel.name}: many(${rel.target.toLowerCase()}Table)`;
       case 'manyToOne':
         return `  ${rel.name}: one(${rel.target.toLowerCase()}Table, {
     fields: [${model.name.toLowerCase()}Table.${rel.foreignKey}],
-    references: [${rel.target.toLowerCase()}Table.id]
+    references: [${rel.target.toLowerCase()}Table.${targetPk}]
   })`;
       case 'oneToOne': {
         // Check if the foreign key is on this model's table
@@ -956,7 +959,7 @@ export class DrizzleSchemaGenerator {
           // Foreign key is on this table - we own the relationship
           return `  ${rel.name}: one(${rel.target.toLowerCase()}Table, {
     fields: [${model.name.toLowerCase()}Table.${rel.foreignKey}],
-    references: [${rel.target.toLowerCase()}Table.id]
+    references: [${rel.target.toLowerCase()}Table.${targetPk}]
   })`;
         } else {
           // Foreign key is on the target table - inverse relationship

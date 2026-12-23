@@ -187,7 +187,9 @@ had no soft delete, so 2.5.0 removed it rather than keep a second copy of every 
 OpenAPI spec is built dynamically from metadata at runtime:
 
 - `openapi-metadata.ts` - exports model metadata (fields, relationships, endpoints)
-- `openapi.ts` - builds OpenAPI 3.1.0 spec from metadata using `buildOpenAPISpec()`
+- `openapi.ts` - builds OpenAPI 3.1.0 spec from metadata using `buildOpenAPISpec()`. Relation paths come from the
+  relation's name, `singularName` and `endpoints` in the metadata, so they are exactly the many-to-many routes that
+  exist
 
 ## Model Definition
 
@@ -315,6 +317,25 @@ context, and its exposure and soft-delete rules apply. It used to join the targe
 domains' hooks and returned the target's hidden fields. Both `DELETE` endpoints read a JSON body. Like the CRUD
 handlers, they pass the request context (`c.var`) to the domain, so junction hooks see it too.
 
+**Relation writes (2.6)** check row visibility before any junction hook runs, with the caller's `tx` and `context`:
+
+- `assertVisible(id)` reads the source through `findById` - every write, also with an empty list; hidden = missing =
+  `NotFoundException`. `assert<Relation>Visible(ids)` reads the targets to add through the target domain's `findMany`
+  (one query, by its real primary key). Removing does not check the target: a link to a hidden or soft-deleted row has
+  to stay removable. The source's find-by-id hooks and the target's find-many hooks decide, as in `get<Relation>`.
+- `set<Relation>` is a difference: `diffJunctions` compares the locked links with the requested ids, then
+  `removeManyJunctions` and `addManyJunctions` run the hooks per link; a link in both is not touched, and only added
+  targets have to be visible. It used to delete all links of the source without a remove hook, so `ids: []` was
+  unguarded. The source row is locked first (`rowExists(id, tx, true)`): locking the links alone does not stop another
+  replace from inserting new ones, and two concurrent replaces would both survive.
+- `canonicalIds` folds outside ids before comparing: PostgreSQL returns a UUID in lower case, clients may send upper
+  case.
+- REST `PUT` goes through `requireIds`: a body without an `ids` array is a 400, not an empty list.
+- `beforeAddJunction`/`beforeRemoveJunction` get `meta: JunctionHookMeta { tx }`, like the `before*` write hooks.
+
+The target's primary key comes from `getPrimaryKeyName` everywhere (includes, `get<Relation>`, `schema/relations.ts`);
+it was a hard-coded `.id`, which did not compile for a target whose key has another name.
+
 **Relationship endpoint configuration:**
 
 ```json
@@ -335,7 +356,7 @@ handlers, they pass the request context (`c.var`) to the domain, so junction hoo
 | `afterCreate`  | `(result, rawInput, ctx, meta) => Promise<void>`              | After commit        |
 
 Same pattern for `Update`, `Delete`, `FindById`, `FindMany`, and junction operations (`AddJunction`, `RemoveJunction`);
-the read and junction hooks have no `meta`.
+the read hooks have no `meta`, and of the junction hooks only `before*` get one (`JunctionHookMeta { tx }`).
 
 - **Write-hook meta** (2.5): `WriteHookMeta { trusted; increment? }` for `pre*`/`post*`/`after*`, and
   `BeforeWriteHookMeta`, which adds the caller's `tx`, for `before*`. `trusted` is `options.trusted === true` of that

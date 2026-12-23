@@ -42,6 +42,10 @@ import {
   type Skill,
   SkillDomain,
   skillDomain,
+  SoftDeleteParentDomain,
+  softdeleteparentDomain,
+  softdeleteparentTable,
+  softdeletetagDomain,
   SoftDeleteTestEntityDomain,
   sqlStateOf,
   withNestedTransaction,
@@ -49,7 +53,7 @@ import {
   withTransaction,
   type WriteHookMeta,
 } from '../generated/index.ts';
-import { hookCalls } from '../src/hook-probe.ts';
+import { hiddenIds, hookCalls, junctionProbe } from '../src/hook-probe.ts';
 import { type ServerHandle, startServer } from '../src/main.ts';
 
 // ============================================================================
@@ -2324,6 +2328,259 @@ async function runTests(): Promise<void> {
 
   await rawSql`DELETE FROM keyed_note WHERE slug LIKE ${notePrefix + '%'} OR tenant LIKE ${notePrefix + '%'}`;
   logSuccess('✓ deleteMany deletes the whole scoped selection through the per-row hooks, or nothing');
+
+  // ========================================
+  // 32. MANY-TO-MANY WRITES: HOOKS AND ROW VISIBILITY
+  // ========================================
+  logSection('32. Testing Many-to-Many Writes (hooks on replace, row visibility)');
+
+  // A replace used to delete every link without a remove hook, and no relation write checked that the caller
+  // can see the rows. Every case runs; the failures are reported together at the end of the section.
+  const junctionFailures: string[] = [];
+  const junctionCase = async (name: string, run: () => Promise<void>): Promise<void> => {
+    logStep(name);
+    try {
+      await run();
+    } catch (error) {
+      junctionFailures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      hiddenIds.clear();
+      junctionProbe.refusedTagIds.clear();
+      junctionProbe.addDelayMs = 0;
+    }
+  };
+  const junctionLabel = `junction-${crypto.randomUUID().slice(0, 8)}`;
+  const createTags = async (count: number): Promise<string[]> => {
+    const tags: string[] = [];
+    for (let index = 0; index < count; index++) {
+      tags.push((await POST<{ id: string }>('/api/softdeletetag', { label: junctionLabel })).id);
+    }
+    return tags;
+  };
+  // Links are written and read with SQL, so neither depends on the code under test
+  const createLinkedParent = async (tagIds: string[]): Promise<string> => {
+    const parent = await POST<{ id: string }>('/api/softdeleteparent', { name: junctionLabel });
+    for (const tagId of tagIds) {
+      await rawSql`
+        INSERT INTO soft_delete_parent_soft_delete_tag (soft_delete_parent_id, soft_delete_tag_id)
+        VALUES (${parent.id}, ${tagId})
+      `;
+    }
+    return parent.id;
+  };
+  const linkedTags = async (parent: string): Promise<string[]> => {
+    const links = await rawSql`
+      SELECT soft_delete_tag_id AS id FROM soft_delete_parent_soft_delete_tag WHERE soft_delete_parent_id = ${parent}
+    `;
+    return links.map((link) => String(link.id)).toSorted();
+  };
+  // The junction hooks that ran for one parent, as 'stage:tag id'
+  const tagHooks = (parent: string): string[] =>
+    hookCalls
+      .filter((call) => call.hook.startsWith('tagList.') && call.context?.softDeleteParentId === parent)
+      .map((call) => `${call.hook.slice('tagList.'.length)}:${call.context?.softDeleteTagId}`);
+
+  await junctionCase('32.1 Replacing with [] runs the remove hooks: one that throws keeps every link', async () => {
+    const [a, b] = await createTags(2);
+    const parent = await createLinkedParent([a, b]);
+    junctionProbe.refusedTagIds.add(a).add(b);
+    const refused = await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [] });
+    assertEquals(refused.status, 403, 'the refusal of preRemoveJunction surfaces');
+    assertEquals(await linkedTags(parent), [a, b].toSorted(), 'both links are intact');
+  });
+
+  await junctionCase('32.2 Replacing {A, B} with {B, C} removes A, adds C and leaves B alone', async () => {
+    const [a, b, c] = await createTags(3);
+    const parent = await createLinkedParent([a, b]);
+    const replaced = await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [b, c] });
+    assertEquals(replaced.status, 200);
+    assertEquals(await linkedTags(parent), [b, c].toSorted());
+    await waitUntil(() => tagHooks(parent).includes(`afterAdd:${c}`), 'afterAddJunction of C');
+    assertEquals(tagHooks(parent), [
+      `beforeRemove:${a}`,
+      `preRemove:${a}`,
+      `postRemove:${a}`,
+      `beforeAdd:${c}`,
+      `preAdd:${c}`,
+      `postAdd:${c}`,
+      // After COMMIT, in scheduling order
+      `afterRemove:${a}`,
+      `afterAdd:${c}`,
+    ]);
+  });
+
+  await junctionCase('32.3 A replace whose last add hook throws keeps the original links', async () => {
+    const [a, b, c] = await createTags(3);
+    const parent = await createLinkedParent([a]);
+    junctionProbe.refusedTagIds.add(c);
+    const refused = await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [b, c] });
+    assertEquals(refused.status, 403);
+    assertEquals(await linkedTags(parent), [a]);
+    await sleep(200);
+    assertEquals(tagHooks(parent).filter((hook) => hook.startsWith('after')), [], 'no after* hook ran');
+  });
+
+  await junctionCase('32.4 Every write on a source the caller cannot see answers 404 and changes nothing', async () => {
+    const [a, b] = await createTags(2);
+    const parent = await createLinkedParent([a]);
+    hiddenIds.add(parent);
+    const writes: Array<[string, string, unknown]> = [
+      ['POST', 'tag', { id: b }],
+      ['POST', 'tagList', { ids: [b] }],
+      ['POST', 'tagList', { ids: [] }],
+      ['DELETE', 'tag', { id: a }],
+      ['DELETE', 'tagList', { ids: [a] }],
+      ['DELETE', 'tagList', { ids: [] }],
+      ['PUT', 'tagList', { ids: [b] }],
+      ['PUT', 'tagList', { ids: [] }],
+    ];
+    const answers: string[] = [];
+    for (const [method, path, body] of writes) {
+      const { status } = await REQUEST(method, `/api/softdeleteparent/${parent}/${path}`, body);
+      answers.push(`${method} ${path} ${JSON.stringify(body)}: ${status}`);
+    }
+    assertEquals(answers, writes.map(([method, path, body]) => `${method} ${path} ${JSON.stringify(body)}: 404`));
+    assertEquals(await linkedTags(parent), [a]);
+    assertEquals(tagHooks(parent), [], 'no junction hook ran');
+  });
+
+  await junctionCase('32.5 Adding a target that is hidden or missing answers 404 and changes nothing', async () => {
+    const [a, b, hidden] = await createTags(3);
+    const parent = await createLinkedParent([a]);
+    hiddenIds.add(hidden);
+    const answers: number[] = [];
+    for (const target of [hidden, crypto.randomUUID()]) {
+      answers.push((await REQUEST('POST', `/api/softdeleteparent/${parent}/tag`, { id: target })).status);
+      answers.push((await REQUEST('POST', `/api/softdeleteparent/${parent}/tagList`, { ids: [b, target] })).status);
+      answers.push((await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [b, target] })).status);
+    }
+    assertEquals(answers, [404, 404, 404, 404, 404, 404]);
+    assertEquals(await linkedTags(parent), [a]);
+  });
+
+  await junctionCase('32.6 A link to a hidden or a soft-deleted target can still be removed', async () => {
+    const [hidden, deleted, both] = await createTags(3);
+    const parent = await createLinkedParent([hidden, deleted, both]);
+    await DELETE(`/api/softdeletetag/${deleted}`);
+    await DELETE(`/api/softdeletetag/${both}`);
+    hiddenIds.add(hidden).add(both);
+    const one = await REQUEST('DELETE', `/api/softdeleteparent/${parent}/tag`, { id: hidden });
+    const several = await REQUEST('DELETE', `/api/softdeleteparent/${parent}/tagList`, { ids: [deleted] });
+    assertEquals([one.status, several.status], [200, 200]);
+    assertEquals(await linkedTags(parent), [both]);
+    const replaced = await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [] });
+    assertEquals(replaced.status, 200);
+    assertEquals(await linkedTags(parent), []);
+  });
+
+  await junctionCase('32.7 A replace may keep a link to a target that is hidden by now', async () => {
+    const [a, hidden, b] = await createTags(3);
+    const parent = await createLinkedParent([a, hidden]);
+    hiddenIds.add(hidden);
+    const replaced = await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [a, hidden, b] });
+    assertEquals(replaced.status, 200);
+    assertEquals(await linkedTags(parent), [a, hidden, b].toSorted());
+    await waitUntil(() => tagHooks(parent).includes(`afterAdd:${b}`), 'afterAddJunction of B');
+    assertEquals(tagHooks(parent), [`beforeAdd:${b}`, `preAdd:${b}`, `postAdd:${b}`, `afterAdd:${b}`]);
+  });
+
+  await junctionCase('32.8 Duplicate ids in a replace make one link', async () => {
+    const [a] = await createTags(1);
+    const parent = await createLinkedParent([]);
+    const replaced = await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [a, a] });
+    assertEquals(replaced.status, 200);
+    assertEquals(await linkedTags(parent), [a]);
+  });
+
+  await junctionCase('32.9 An upper-case UUID is the same id', async () => {
+    const [a, b] = await createTags(2);
+    const parent = await createLinkedParent([a]);
+    const unchanged = await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [a.toUpperCase()] });
+    assertEquals(unchanged.status, 200);
+    assertEquals(tagHooks(parent), [], 'the link is kept: no hook runs');
+    const added = await REQUEST('POST', `/api/softdeleteparent/${parent}/tag`, { id: b.toUpperCase() });
+    assertEquals(added.status, 201);
+    assertEquals(await linkedTags(parent), [a, b].toSorted());
+  });
+
+  await junctionCase('32.10 A replace without an ids array is a 400, not an empty list', async () => {
+    const [a] = await createTags(1);
+    const parent = await createLinkedParent([a]);
+    const answers: number[] = [];
+    for (const body of [{}, { id: [a] }, { ids: null }, { ids: a }]) {
+      answers.push((await REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, body)).status);
+    }
+    assertEquals(answers, [400, 400, 400, 400]);
+    assertEquals(await linkedTags(parent), [a]);
+  });
+
+  await junctionCase('32.11 More targets than a default page can be added at once', async () => {
+    const tags = await createTags(25);
+    const parent = await createLinkedParent([]);
+    const added = await REQUEST('POST', `/api/softdeleteparent/${parent}/tagList`, { ids: tags });
+    assertEquals(added.status, 201);
+    assertEquals(await linkedTags(parent), tags.toSorted());
+  });
+
+  await junctionCase('32.12 Two concurrent replaces end with the list of one of them', async () => {
+    const [a, b, c] = await createTags(3);
+    const parent = await createLinkedParent([a]);
+    // Long enough for both to have started before the first one commits
+    junctionProbe.addDelayMs = 200;
+    const replaced = await Promise.all(
+      [b, c].map((tag) => REQUEST('PUT', `/api/softdeleteparent/${parent}/tagList`, { ids: [tag] })),
+    );
+    assertEquals(replaced.map((response) => response.status), [200, 200]);
+    const left = await linkedTags(parent);
+    assert(left.length === 1 && [b, c].includes(left[0]), `one of the two lists wins, got ${left.length} links`);
+  });
+
+  await junctionCase('32.13 The before* junction hooks read through meta.tx', async () => {
+    const seen: Record<string, number> = {};
+    const countParent = async (ids: Record<string, string>, tx: DbTransaction, hook: string): Promise<void> => {
+      const rows = await tx.select().from(softdeleteparentTable)
+        .where(eq(softdeleteparentTable.id, ids.softDeleteParentId));
+      seen[hook] = rows.length;
+    };
+    const metaProbe = new SoftDeleteParentDomain({}, {
+      beforeAddJunction: async (ids, _rawInput, _context, meta) => {
+        await countParent(ids, meta.tx, 'beforeAddJunction');
+        return ids;
+      },
+      beforeRemoveJunction: async (ids, _rawInput, _context, meta) => {
+        await countParent(ids, meta.tx, 'beforeRemoveJunction');
+        return ids;
+      },
+    });
+    await withTransaction(async (tx) => {
+      const parent = await softdeleteparentDomain.create({ name: junctionLabel }, tx);
+      const tag = await softdeletetagDomain.create({ label: junctionLabel }, tx);
+      await metaProbe.addTag(parent.id, tag.id, {}, tx);
+      await metaProbe.removeTag(parent.id, tag.id, {}, tx);
+    });
+    assertEquals(seen, { beforeAddJunction: 1, beforeRemoveJunction: 1 }, 'the uncommitted parent is visible');
+  });
+
+  await junctionCase('32.14 The OpenAPI document describes the relation endpoints that exist', async () => {
+    const spec = await (await fetch(`${BASE_URL}/docs/openapi.json`)).json() as {
+      paths: Record<string, Record<string, unknown>>;
+    };
+    const relationPaths = (model: string): string[] =>
+      Object.keys(spec.paths).filter((path) => path.includes(`/${model}/{id}/`))
+        .map((path) => path.slice(path.indexOf('{id}/') + '{id}/'.length)).toSorted();
+    assertEquals(relationPaths('employee'), ['mentee', 'menteeList', 'mentor', 'mentorList', 'skill', 'skillList']);
+    assertEquals(relationPaths('softdeleteparent'), ['tag', 'tagList']);
+    assertEquals(relationPaths('department'), [], 'a oneToMany relation has no endpoint');
+  });
+
+  await rawSql`
+    DELETE FROM soft_delete_parent_soft_delete_tag WHERE soft_delete_parent_id IN
+      (SELECT id FROM soft_delete_parent WHERE name = ${junctionLabel})
+  `;
+  await rawSql`DELETE FROM soft_delete_parent WHERE name = ${junctionLabel}`;
+  await rawSql`DELETE FROM soft_delete_tag WHERE label = ${junctionLabel}`;
+  assertEquals(junctionFailures, [], 'failed cases of section 32');
+  logSuccess('✓ Relation writes run their hooks and stay within the rows the caller can see');
 
   // ========================================
   // SUCCESS

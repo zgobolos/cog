@@ -746,9 +746,24 @@ A many-to-many relation adds methods named after it. For `skillList` on `Employe
 | `addSkillList(id, skillIds, rawInput, tx, context?)`    | —         | adds several links                                                                                                |
 | `removeSkill(id, skillId, rawInput, tx, context?)`      | —         | removes one link                                                                                                  |
 | `removeSkillList(id, skillIds, rawInput, tx, context?)` | —         | removes several links                                                                                             |
-| `setSkillList(id, skillIds, rawInput, tx, context?)`    | —         | replaces all links                                                                                                |
+| `setSkillList(id, skillIds, rawInput, tx, context?)`    | —         | makes the links exactly the given ones                                                                            |
 
 The singular name is the relation name without its `List` suffix. `rawInput` is handed to the junction hooks.
+
+Every write first checks what the caller can see, with the call's `tx` and `context`:
+
+- **The source row** is read through its own `findById`. When a read hook hides it, it is as missing as one that does
+  not exist: `NotFoundException`, also for an empty id list.
+- **Targets to add** are read through the target domain's `findMany`; a hidden or missing one is a `NotFoundException`.
+  Its find-many hooks decide, as in `getSkillList` — a model that filters only in its find-by-id hooks is not protected
+  as a target.
+- **Targets to remove** need not be visible, so a link to a row that has been hidden or soft-deleted since can go.
+
+`setSkillList` replaces the list as a difference: links missing from the new list are removed, then new ones are added,
+each through its hooks. A link in both is left alone — no hook runs, and its target need not be visible. Links to
+targets the caller cannot see are removed like any other when the new list does not name them; a remove hook can refuse
+that. Duplicate ids count once. The source row is locked, so concurrent replaces take turns. Being visible is not a
+permission to write: that decision belongs to the junction hooks.
 
 ```typescript
 import { authorDomain, bookDomain, withTransaction } from './generated/index.ts';
@@ -1049,16 +1064,19 @@ const skillListJunctionHooks: JunctionTableHooks<AppVariables> = {
 await initializeGenerated({ /* … */ domainHooks: { employee: { ...employeeHooks, skillListJunctionHooks } } });
 ```
 
-| Hook                                        | Arguments                    | Returns          |
-| ------------------------------------------- | ---------------------------- | ---------------- |
-| `beforeAddJunction`, `beforeRemoveJunction` | `ids, rawInput, context`     | the ids          |
-| `preAddJunction`, `preRemoveJunction`       | `ids, rawInput, tx, context` | `{ ids }`        |
-| `postAddJunction`, `postRemoveJunction`     | `ids, rawInput, tx, context` | —                |
-| `afterAddJunction`, `afterRemoveJunction`   | `ids, rawInput, context`     | — (after COMMIT) |
+| Hook                                        | Arguments                      | Returns          |
+| ------------------------------------------- | ------------------------------ | ---------------- |
+| `beforeAddJunction`, `beforeRemoveJunction` | `ids, rawInput, context, meta` | the ids          |
+| `preAddJunction`, `preRemoveJunction`       | `ids, rawInput, tx, context`   | `{ ids }`        |
+| `postAddJunction`, `postRemoveJunction`     | `ids, rawInput, tx, context`   | —                |
+| `afterAddJunction`, `afterRemoveJunction`   | `ids, rawInput, context`       | — (after COMMIT) |
 
 `ids` holds both keys, named after the junction columns in camelCase: `{ employeeId, skillId }`. Adding or removing
-several targets calls the hooks once per link. Replacing the list removes the existing links without remove hooks, then
-adds the new ones with add hooks. Over REST, junction hooks receive the request context like every other hook.
+several targets calls the hooks once per link. Replacing the list calls the remove hooks for every link it removes and
+the add hooks for every link it adds, none for a link that stays. `meta.tx` is the caller's open transaction: a
+`before*` hook reads through it, not through `withoutTransaction()`. The hooks run after the visibility checks described
+under [Methods](#methods), and only for the side they are registered on: when both models declare the relation, register
+them on both. Over REST, junction hooks receive the request context like every other hook.
 
 #### After-hooks and transactions
 
@@ -1148,15 +1166,17 @@ For the relation `skillList` of `Employee`:
 | `GET /api/employee/:id/skillList`    | —                  | 200 `{ "data": [Skill…] }` | `get`     |
 | `POST /api/employee/:id/skillList`   | `{ "ids": ["…"] }` | 201                        | `add`     |
 | `POST /api/employee/:id/skill`       | `{ "id": "…" }`    | 201                        | `add`     |
-| `PUT /api/employee/:id/skillList`    | `{ "ids": ["…"] }` | 200 — replaces all links   | `replace` |
+| `PUT /api/employee/:id/skillList`    | `{ "ids": ["…"] }` | 200 — replaces the list    | `replace` |
 | `DELETE /api/employee/:id/skillList` | `{ "ids": ["…"] }` | 200                        | `remove`  |
 | `DELETE /api/employee/:id/skill`     | `{ "id": "…" }`    | 200                        | `remove`  |
 
 The list endpoint reads the employee through its own find hooks first — **404** when it is missing, soft-deleted or
 hidden by a hook — and the skills through the Skill domain, so its hooks run with the request context and its exposure
-and soft-delete rules apply. The two `DELETE` endpoints take a JSON body. Linking a pair that is already linked answers
-**409**, linking a missing target **400**. One-to-many, many-to-one and one-to-one relations have no endpoints of their
-own: write the foreign-key field, and read with `include`.
+and soft-delete rules apply. The writes check the employee the same way, and adding a skill that is missing or hidden
+from the caller answers **404** too — see [Methods](#methods). A `PUT` needs an `ids` array: `[]` removes every link, a
+body without one answers **400**. The two `DELETE` endpoints take a JSON body. Linking a pair that is already linked
+answers **409**. One-to-many, many-to-one and one-to-one relations have no endpoints of their own: write the foreign-key
+field, and read with `include`.
 
 ### Query parameters
 
@@ -1231,7 +1251,7 @@ malformed filter, a hidden or create-only field, or an operator the field type d
 | 200    | read, update, delete; many-to-many replace and remove                                                                                                       |
 | 201    | create; many-to-many add                                                                                                                                    |
 | 400    | malformed JSON; validation error (the Zod issues as the message); invalid filter; not-null, check, length or format violation; a reference to a missing row |
-| 404    | get, update or delete of a missing or soft-deleted row                                                                                                      |
+| 404    | get, update or delete of a missing or soft-deleted row; a many-to-many operation on a row the caller cannot see                                             |
 | 409    | unique violation; delete of a row that is still referenced (`RESTRICT` or `NO ACTION`)                                                                      |
 | 500    | `DomainException`, any other error                                                                                                                          |
 

@@ -465,7 +465,8 @@ Deno.test('generator - many-to-many list reads the targets through their domain'
     await generateM2MSoftDelete();
     const domain = await Deno.readTextFile(`${M2M_OUTPUT}/domain/sdparent.domain.ts`);
     // The parent has to be visible through its own find hooks...
-    assertEquals(domain.includes('const parent = await this.findById(id, tx, {}, context);'), true);
+    assertEquals(/async getTagList\([^{]*\{\s*await this\.assertVisible\(id, tx, context\);/.test(domain), true);
+    assertEquals(domain.includes('if (!(await this.findById(id, tx, {}, context)))'), true);
     // ...and the targets come through the target domain: its hooks, exposure and soft-delete rules
     assertEquals(
       /await sdtagDomain\.findMany\(tx, \{\s*where: inArray\(sdtagTable\.id, targetIds\),\s*skipSanitization: options\?\.skipSanitization,\s*\}, context\);/
@@ -1511,7 +1512,7 @@ Deno.test('generator - 2.5 write operations', async () => {
       ),
       true,
     );
-    // The model hooks no longer claim to run outside the transaction (the junction hooks are unchanged)
+    // The model hooks no longer claim to run outside the transaction
     assertEquals(
       hooksTypes.includes("// Before-operation hooks (inside the caller's transaction, before validation)"),
       true,
@@ -1570,6 +1571,90 @@ Deno.test('generator - 2.5 write operations', async () => {
     const domain = await read('domain/note.domain.ts');
     assertEquals(domain.includes('const noteInsertChunkSize = 1;'), true);
     assertEquals(domain.includes('getTableColumns'), false);
+  } finally {
+    await cleanupModifiers();
+  }
+});
+
+// A replace used to delete every link without a remove hook, and no relation write checked that the caller
+// can see the rows.
+Deno.test('generator - many-to-many writes run their hooks and check row visibility', async () => {
+  await cleanupModifiers();
+  try {
+    const slugField = { name: 'slug', type: 'string', maxLength: 100, primaryKey: true, required: true };
+    await generateWithModels([
+      {
+        name: 'Article',
+        tableName: 'article',
+        fields: [slugField],
+        relationships: [
+          { type: 'manyToMany', name: 'labelList', target: 'Label', through: 'article_label' },
+          {
+            type: 'manyToMany',
+            name: 'relatedList',
+            target: 'Article',
+            through: 'article_related',
+            foreignKey: 'from_slug',
+            targetForeignKey: 'to_slug',
+            endpoints: { replace: false },
+          },
+        ],
+      },
+      { name: 'Label', tableName: 'label', fields: [{ ...slugField, name: 'code' }] },
+    ]);
+    const read = (path: string): Promise<string> => Deno.readTextFile(`${MODIFIER_OUTPUT}/${path}`);
+    const domain = await read('domain/article.domain.ts');
+    const junction = await read('domain/junction.utils.ts');
+
+    // The only DELETE on a junction table names both sides: nothing removes the links of a source at once
+    const deletes = junction.match(/\.delete\(config\.junctionTable\)\.where\([\s\S]*?\);/g) ?? [];
+    assertEquals(deletes.length, 1);
+    assertEquals(/and\(\s*eq\(sourceCol[^\n]*\n\s*eq\(targetCol/.test(deletes.join('')), true);
+
+    // A replace checks the source, locks it, then removes and adds the difference through the hooks
+    const replace = domain.slice(domain.indexOf('async setLabelList('), domain.indexOf('async hasLabel('));
+    const steps = [
+      'await this.assertVisible(id, tx, context);',
+      'await this.rowExists(id, tx, true)',
+      'await diffJunctions(',
+      'await this.assertLabelListVisible(added, tx, context);',
+      'await removeManyJunctions(',
+      'await addManyJunctions(',
+    ].map((step) => replace.indexOf(step));
+    assertEquals(steps.includes(-1), false);
+    assertEquals(steps, steps.toSorted((a, b) => a - b), 'in this order');
+
+    // Every other write checks the source; the adds check the targets as well
+    for (const method of ['addLabel', 'addLabelList', 'removeLabel', 'removeLabelList']) {
+      const start = domain.indexOf(`async ${method}(`);
+      const body = domain.slice(start, domain.indexOf('\n  }', start));
+      assertEquals(body.includes('await this.assertVisible(id, tx, context);'), true, method);
+      assertEquals(body.includes('await this.assertLabelListVisible('), method.startsWith('add'), method);
+    }
+
+    // The before* junction hooks get the open transaction
+    const hooksTypes = await read('domain/hooks.types.ts');
+    assertEquals(hooksTypes.includes('export interface JunctionHookMeta'), true);
+    assertEquals(hooksTypes.includes('NO transaction parameter'), false);
+    for (const hook of ['beforeAddJunction', 'beforeRemoveJunction']) {
+      assertEquals(junction.includes(`await hooks.${hook}(ids, rawInput, context, { tx });`), true, hook);
+    }
+
+    // The targets are read by their real primary key
+    assertEquals(domain.includes('labelTable.code'), true);
+    assertEquals(/Table\.id\b/.test(domain), false);
+
+    // A replace without an ids array is refused rather than read as an empty list
+    const rest = await read('rest/article.rest.ts');
+    assertEquals((rest.match(/requireIds\(body\)/g) ?? []).length, 1, 'relatedList has no replace endpoint');
+
+    // The OpenAPI metadata names the endpoints that exist
+    const metadata = await read('rest/openapi-metadata.ts');
+    assertEquals(metadata.includes('"singularName": "label"'), true);
+    assertEquals(metadata.includes('"replace": false'), true);
+    const builder = await read('rest/openapi.ts');
+    assertEquals(builder.includes('/${model.nameLower}/{id}/${rel.name}`] = listPaths'), true);
+    assertEquals(builder.includes('buildOneToManyPath'), false, 'a oneToMany relation has no endpoint');
   } finally {
     await cleanupModifiers();
   }

@@ -7,6 +7,7 @@
 import { EnumDefinition, FieldDefinition, ModelDefinition, RelationshipDefinition } from '../types/model.types.ts';
 import { normalizeAccept, normalizeExpose } from '../utils/field.utils.ts';
 import { collectEnums } from '../utils/enum.utils.ts';
+import { toSingularRelationName } from '../utils/string.utils.ts';
 
 /**
  * Generates OpenAPI metadata file for runtime spec building
@@ -62,6 +63,9 @@ export interface RelationshipMeta {
   type: 'oneToMany' | 'manyToOne' | 'manyToMany' | 'oneToOne';
   target: string;
   through?: string;
+  /** manyToMany only: the name of the one-item endpoints and which endpoints exist */
+  singularName?: string;
+  endpoints?: { get: boolean; add: boolean; remove: boolean; replace: boolean };
 }
 
 export interface EndpointConfig {
@@ -174,6 +178,16 @@ export const getModelNames = (): string[] =>
 
     if (rel.through) {
       meta.through = rel.through;
+    }
+
+    if (rel.type === 'manyToMany') {
+      meta.singularName = toSingularRelationName(rel.name);
+      meta.endpoints = {
+        get: rel.endpoints?.get !== false,
+        add: rel.endpoints?.add !== false,
+        remove: rel.endpoints?.remove !== false,
+        replace: rel.endpoints?.replace !== false,
+      };
     }
 
     return meta;

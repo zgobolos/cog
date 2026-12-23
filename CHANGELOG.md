@@ -2,6 +2,43 @@
 
 Releases are git tags (`2.4.0`, no `v` prefix). Versions before 2.3.0 are described in their commit messages.
 
+## 2.6.0
+
+### Security
+
+The generated many-to-many writes let a caller change the relations of a row they cannot see. Every earlier version with
+these endpoints is affected; regenerate with 2.6.0.
+
+- **Replace ran no remove hook.** `PUT /<model>/:id/<relation>List` and `set<Relation>` deleted every link with one
+  statement, so with `{ "ids": [] }` no junction hook ran at all.
+- **Writes did not check row visibility.** `add…`, `remove…` and `set…` skipped the read hooks that `get<Relation>`
+  runs, so an application that scopes rows with them (tenants, row-level visibility) had no protection on these
+  endpoints.
+
+### Changed (breaking)
+
+- A relation write on a source row that is missing or hidden by its find-by-id hooks throws `NotFoundException` (REST:
+  **404**), also with an empty id list. So does adding a target that is missing or hidden by its find-many hooks. A
+  missing row used to be a foreign key violation (**400**), a hidden one succeeded.
+- A replace is a difference: the remove hooks run for every link it removes, and no hook runs for a link that stays -
+  those used to be deleted and inserted again, with add hooks. Duplicate ids count once; they used to answer **409**.
+- `PUT /<model>/:id/<relation>List` without an `ids` array answers **400**. A missing or misspelled field used to remove
+  every link.
+- Relation writes run the read hooks of the source, and of the target when adding, after-hooks included. Server code
+  that calls these methods without a `context` meets what those hooks require.
+- `beforeAddJunction` and `beforeRemoveJunction` get a trailing `meta` with the open transaction, `meta.tx`. Code that
+  calls these hooks itself has to pass it, and `context` is no longer an optional parameter in their types; hook
+  implementations are not affected.
+- The generated `domain/junction.utils.ts` has `diffJunctions` instead of `setJunctions`.
+
+### Fixed
+
+- Concurrent replaces of the same row take turns. Both lists could survive.
+- Relations to a model whose primary key is not called `id` compile.
+- The OpenAPI document describes the relation endpoints that exist. Their paths were built from the target model instead
+  of the relation, the bodies did not match the API, disabled endpoints were listed, and one-to-many relations had a
+  path although they have no endpoint.
+
 ## 2.5.0
 
 ### Added
@@ -31,7 +68,8 @@ Releases are git tags (`2.4.0`, no `v` prefix). Versions before 2.3.0 are descri
   `context` is no longer an optional parameter in the hook types. Hook implementations are not affected: one declaring
   fewer parameters still compiles.
 - **`domain/base.domain.ts` is no longer generated.** No domain extended `BaseDomain`, `domain/index.ts` did not export
-  it, and it had no soft delete.
+  it, and it had no soft delete. The generator does not remove files of an earlier run: delete the one left behind, it
+  no longer type-checks.
 - The new operations need a transaction COG opened (`withTransaction`, `withNestedTransaction`), like after-hooks do.
 
 ## 2.4.1

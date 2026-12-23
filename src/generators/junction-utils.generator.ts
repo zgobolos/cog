@@ -7,7 +7,7 @@ export class JunctionUtilsGenerator {
    */
   generate(): string {
     return `import { eq, and, sql } from 'drizzle-orm';
-import type { PgTable, TableConfig } from 'drizzle-orm/pg-core';
+import type { PgColumn, PgTable, TableConfig } from 'drizzle-orm/pg-core';
 import { withoutTransaction, runAfterCommit, type DbTransaction } from '../db/database.ts';
 import type { JunctionTableHooks, DomainHookContext } from './hooks.types.ts';
 
@@ -54,14 +54,14 @@ export const addJunctionWithHooks = async <
   hooks: JunctionTableHooks<DomainEnvVars>,
   context?: DomainHookContext<DomainEnvVars>,
 ): Promise<void> => {
-  // Before-add hook (outside transaction, before validation)
+  // Before-add hook (in the caller's transaction)
   let ids: Record<string, string> = {
     [config.sourceIdKey]: sourceId,
     [config.targetIdKey]: targetId,
   };
 
   if (hooks.beforeAddJunction) {
-    ids = await hooks.beforeAddJunction(ids, rawInput, context);
+    ids = await hooks.beforeAddJunction(ids, rawInput, context, { tx });
   }
 
   // Pre-add hook
@@ -110,14 +110,14 @@ export const removeJunctionWithHooks = async <
   hooks: JunctionTableHooks<DomainEnvVars>,
   context?: DomainHookContext<DomainEnvVars>,
 ): Promise<void> => {
-  // Before-remove hook (outside transaction, before validation)
+  // Before-remove hook (in the caller's transaction)
   let ids: Record<string, string> = {
     [config.sourceIdKey]: sourceId,
     [config.targetIdKey]: targetId,
   };
 
   if (hooks.beforeRemoveJunction) {
-    ids = await hooks.beforeRemoveJunction(ids, rawInput, context);
+    ids = await hooks.beforeRemoveJunction(ids, rawInput, context, { tx });
   }
 
   // Pre-remove hook
@@ -206,34 +206,46 @@ export const removeManyJunctions = async <
 };
 
 /**
- * Replace all junction records for a source entity
+ * The distinct ids as the database spells them. PostgreSQL reads a UUID in any case but returns it in
+ * lower case, so ids that came from outside have to be folded before they are compared with stored ones.
  */
-export const setJunctions = async <
-  TJunctionTable extends PgTable<TableConfig>,
-  DomainEnvVars extends Record<string, unknown> = Record<string, unknown>,
->(
+export const canonicalIds = (ids: readonly unknown[], column: PgColumn): string[] => {
+  const isUuid = column.getSQLType() === 'uuid';
+  return [...new Set(ids.map((id) => isUuid ? String(id).toLowerCase() : String(id)))];
+};
+
+/**
+ * What replacing the targets of a source entity with the given ones changes: the links to remove and the
+ * links to add. A link in both sets is in neither result - it stays, and no hook runs for it.
+ *
+ * The current links are locked, which does not keep others from adding new ones: the caller has to hold a
+ * lock on the source row, or two concurrent replaces could both survive.
+ */
+export const diffJunctions = async <TJunctionTable extends PgTable<TableConfig>>(
   config: {
     junctionTable: TJunctionTable;
     sourceColumn: keyof TJunctionTable['_']['columns'];
     targetColumn: keyof TJunctionTable['_']['columns'];
-    sourceIdKey: string;
-    targetIdKey: string;
   },
   sourceId: string,
   targetIds: string[],
-  rawInput: unknown,
   tx: DbTransaction,
-  hooks: JunctionTableHooks<DomainEnvVars>,
-  context?: DomainHookContext<DomainEnvVars>,
-): Promise<void> => {
-  // Delete all existing relationships
-  const sourceCol = config.junctionTable[config.sourceColumn as keyof typeof config.junctionTable] as unknown;
-  await tx.delete(config.junctionTable).where(eq(sourceCol as never, sourceId));
+): Promise<{ removed: string[]; added: string[] }> => {
+  const sourceCol = config.junctionTable[config.sourceColumn as keyof typeof config.junctionTable] as PgColumn;
+  const targetCol = config.junctionTable[config.targetColumn as keyof typeof config.junctionTable] as PgColumn;
 
-  // Add new relationships (hooks will be called for each item)
-  if (targetIds.length > 0) {
-    await addManyJunctions(config, sourceId, targetIds, rawInput, tx, hooks, context);
-  }
+  const rows = await tx
+    .select({ targetId: targetCol })
+    .from(config.junctionTable as never)
+    .where(eq(sourceCol, sourceId))
+    .for('update') as { targetId: unknown }[];
+
+  const current = new Set(canonicalIds(rows.map((row) => row.targetId), targetCol));
+  const requested = new Set(canonicalIds(targetIds, targetCol));
+  return {
+    removed: [...current].filter((id) => !requested.has(id)),
+    added: [...requested].filter((id) => !current.has(id)),
+  };
 };
 
 /**

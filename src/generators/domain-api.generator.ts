@@ -1,5 +1,6 @@
-import { FieldDefinition, ModelDefinition } from '../types/model.types.ts';
-import { capitalize, toCamelCase, toSnakeCase } from '../utils/string.utils.ts';
+import { FieldDefinition, ModelDefinition, RelationshipDefinition } from '../types/model.types.ts';
+import { getPrimaryKeyName } from '../utils/field.utils.ts';
+import { capitalize, toCamelCase, toSingularRelationName, toSnakeCase } from '../utils/string.utils.ts';
 
 /**
  * Generates domain API layer with CRUD operations and hooks
@@ -211,9 +212,21 @@ export interface DomainHooks<T, CreateInput, UpdateInput, DomainEnvVars extends 
 }
 
 /**
+ * The meta of a before* junction hook: the caller's transaction, which is already open
+ */
+export interface JunctionHookMeta {
+  tx: DbTransaction;
+}
+
+/**
  * Junction table hooks for many-to-many relationship operations.
  * These hooks run at the domain layer within database transactions.
- * For batch operations (addMultiple, removeMultiple), the singular hooks are called for each item.
+ * For batch operations the hooks are called for each link. A replace calls the remove hooks for the links
+ * it removes and the add hooks for the ones it adds, none for a link that stays.
+ *
+ * Before any of them runs, the domain checks what the caller can see: the source row, through its find by
+ * id hooks, and every target to add, through its find many hooks. Being visible is not a permission to
+ * write - that is for these hooks to decide.
  *
  * The hook functions receive an object keyed by the junction table's foreign keys in camelCase.
  * For example, for a user_role table with user_id and role_id columns:
@@ -226,12 +239,15 @@ export interface DomainHooks<T, CreateInput, UpdateInput, DomainEnvVars extends 
  * Context is passed as a parameter for read access.
  */
 export interface JunctionTableHooks<DomainEnvVars extends Record<string, unknown> = Record<string, unknown>> {
-  // Before-operation hooks (outside transaction, before validation)
-  // Note: These run BEFORE any validation, receive raw input
-  // Note: Throwing an exception aborts the operation before anything is written
-  // Note: NO transaction parameter - runs outside transaction
-  beforeAddJunction?: (ids: Record<string, string>, rawInput: unknown, context?: DomainHookContext<DomainEnvVars>) => Promise<Record<string, string>>;
-  beforeRemoveJunction?: (ids: Record<string, string>, rawInput: unknown, context?: DomainHookContext<DomainEnvVars>) => Promise<Record<string, string>>;
+  // Before-operation hooks (inside the caller's transaction)
+  // Note: rawInput contains the original unvalidated request body
+  // Note: Throwing an exception aborts the operation before this link is written
+  // Note: They get the caller's transaction as meta.tx - read through it, not through
+  //       withoutTransaction(): it sees the rows this transaction wrote, and needs no second connection
+  // Note: A hook may declare fewer parameters than it is given; code that CALLS a hook (a composer)
+  //       has to pass meta
+  beforeAddJunction?: (ids: Record<string, string>, rawInput: unknown, context: DomainHookContext<DomainEnvVars> | undefined, meta: JunctionHookMeta) => Promise<Record<string, string>>;
+  beforeRemoveJunction?: (ids: Record<string, string>, rawInput: unknown, context: DomainHookContext<DomainEnvVars> | undefined, meta: JunctionHookMeta) => Promise<Record<string, string>>;
 
   // Pre-operation hooks (within transaction)
   // Note: rawInput contains the original unvalidated request body (e.g., { ids: [...], metadata: {...} })
@@ -257,8 +273,7 @@ export interface JunctionTableHooks<DomainEnvVars extends Record<string, unknown
   private generateModelDomainAPI(model: ModelDefinition): string {
     const modelName = model.name;
     const modelNameLower = model.name.toLowerCase();
-    const primaryKeyField = model.fields.find((f) => f.primaryKey)?.name ||
-      'id';
+    const primaryKeyField = getPrimaryKeyName(model);
 
     const hasManyToMany = model.relationships?.some((rel) => rel.type === 'manyToMany');
 
@@ -274,7 +289,7 @@ export interface JunctionTableHooks<DomainEnvVars extends Record<string, unknown
 
     // Junction utility imports for many-to-many relationships
     const junctionUtilImports = hasManyToMany
-      ? `import { addJunctionWithHooks, removeJunctionWithHooks, addManyJunctions, removeManyJunctions, setJunctions, hasJunction } from './junction.utils.ts';`
+      ? `import { addJunctionWithHooks, removeJunctionWithHooks, addManyJunctions, removeManyJunctions, canonicalIds, diffJunctions, hasJunction } from './junction.utils.ts';`
       : '';
 
     return `${drizzleImports}
@@ -723,14 +738,16 @@ export class ${modelName}Domain<DomainEnvVars extends Record<string, unknown> = 
   }
 
   /**
-   * Whether the row exists (and is not soft-deleted), read in the given transaction
+   * Whether the row exists (and is not soft-deleted), read in the given transaction; with lock it is
+   * locked FOR UPDATE
    */
-  private async rowExists(id: string, tx: DbTransaction): Promise<boolean> {
-    const rows = await tx
+  private async rowExists(id: string, tx: DbTransaction, lock = false): Promise<boolean> {
+    const query = tx
       .select({ id: ${modelNameLower}Table.${primaryKeyField} })
       .from(${modelNameLower}Table)
       .where(${this.generateLiveRowCondition(model)})
       .limit(1);
+    const rows = await (lock ? query.for('update') : query);
     return rows.length > 0;
   }
 
@@ -906,6 +923,13 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
   }
 
   /**
+   * The name of the primary key field of the model a relationship points to
+   */
+  private targetPrimaryKeyName(rel: RelationshipDefinition): string {
+    return getPrimaryKeyName(this.models.find((model) => model.name === rel.target));
+  }
+
+  /**
    * The numeric fields of a model (integer, bigint, decimal; not arrays): the ones update() may increment
    */
   private numericFields(model: ModelDefinition): string[] {
@@ -927,7 +951,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
    * field and every unique index without a where of its own
    */
   private generateUniqueTargetUnion(model: ModelDefinition): string {
-    const primaryKey = model.fields.find((f) => f.primaryKey)?.name || 'id';
+    const primaryKey = getPrimaryKeyName(model);
     const targets = [
       [primaryKey],
       ...model.fields.filter((field) => field.unique && !field.primaryKey).map((field) => [field.name]),
@@ -944,7 +968,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
    */
   private generateLiveRowCondition(model: ModelDefinition): string {
     const table = `${model.name.toLowerCase()}Table`;
-    const pk = model.fields.find((f) => f.primaryKey)?.name || 'id';
+    const pk = getPrimaryKeyName(model);
     return model.softDelete ? `and(eq(${table}.${pk}, id), isNull(${table}.deletedAt))` : `eq(${table}.${pk}, id)`;
   }
 
@@ -1039,6 +1063,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         : `${rel.target.toLowerCase()}Domain`;
       // Relation includes filter the target with SQL, which does not depend on field exposure
       const targetTable = `${(rel.target === model.name ? model.name : rel.target).toLowerCase()}Table`;
+      const targetPk = this.targetPrimaryKeyName(rel);
 
       code += `        if (options.include.includes('${rel.name}')) {\n`;
 
@@ -1075,7 +1100,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         code += `          const ${rel.name}TargetIds = ${rel.name}JunctionData.map(j => j.targetId);\n`;
         code += `          if (${rel.name}TargetIds.length > 0) {\n`;
         code += `            const { data: ${rel.name} } = await ${targetDomain}.findMany(tx, {\n`;
-        code += `              where: inArray(${targetTable}.id, ${rel.name}TargetIds),\n`;
+        code += `              where: inArray(${targetTable}.${targetPk}, ${rel.name}TargetIds),\n`;
         code += `              skipSanitization: options.skipSanitization\n`;
         code += `            }, context);\n`;
         code += `            (found as unknown as Record<string, unknown>).${rel.name} = ${rel.name};\n`;
@@ -1125,6 +1150,8 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
       return '// No relationships to include';
     }
 
+    const sourcePk = getPrimaryKeyName(model);
+
     // Generate the include logic for relationships in findMany
     let code = '// Handle relationship includes for multiple results\n';
     code += '    if (options?.include && options.include.length > 0 && results.length > 0) {\n';
@@ -1135,6 +1162,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         : `${rel.target.toLowerCase()}Domain`;
       // Relation includes filter the target with SQL, which does not depend on field exposure
       const targetTable = `${(rel.target === model.name ? model.name : rel.target).toLowerCase()}Table`;
+      const targetPk = this.targetPrimaryKeyName(rel);
 
       code += `      if (options.include.includes('${rel.name}')) {\n`;
 
@@ -1146,10 +1174,10 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
           `        const ${rel.name}Ids = [...new Set(results.map(r => r.${foreignKey}).filter(id => id !== null && id !== undefined))] as string[];\n`;
         code += `        if (${rel.name}Ids.length > 0) {\n`;
         code += `          const { data: ${rel.name}Data } = await ${targetDomain}.findMany(tx, {\n`;
-        code += `            where: inArray(${targetTable}.id, ${rel.name}Ids),\n`;
+        code += `            where: inArray(${targetTable}.${targetPk}, ${rel.name}Ids),\n`;
         code += `            skipSanitization: options.skipSanitization\n`;
         code += `          }, context);\n`;
-        code += `          const ${rel.name}Map = new Map(${rel.name}Data.map(item => [item.id, item]));\n`;
+        code += `          const ${rel.name}Map = new Map(${rel.name}Data.map(item => [item.${targetPk}, item]));\n`;
         code += `          results.forEach(result => {\n`;
         code +=
           `            (result as unknown as Record<string, unknown>).${rel.name} = result.${foreignKey} ? ${rel.name}Map.get(result.${foreignKey}) || null : null;\n`;
@@ -1163,7 +1191,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         // For oneToMany, batch fetch all related entities via domain
         const foreignKey = rel.foreignKey || model.name.toLowerCase() + 'Id';
         code += `        // Load ${rel.name} (oneToMany) for all results via domain\n`;
-        code += `        const resultIds = results.map(r => r.id);\n`;
+        code += `        const resultIds = results.map(r => r.${sourcePk});\n`;
         code += `        const { data: ${rel.name}Data } = await ${targetDomain}.findMany(tx, {\n`;
         code += `          where: inArray(${targetTable}.${foreignKey}, resultIds),\n`;
         code += `          skipSanitization: options.skipSanitization\n`;
@@ -1179,7 +1207,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         code += `        });\n`;
         code += `        results.forEach(result => {\n`;
         code +=
-          `          (result as unknown as Record<string, unknown>).${rel.name} = ${rel.name}Map.get(result.id) || [];\n`;
+          `          (result as unknown as Record<string, unknown>).${rel.name} = ${rel.name}Map.get(result.${sourcePk}) || [];\n`;
         code += `        });\n`;
       } else if (rel.type === 'manyToMany' && rel.through) {
         // For manyToMany, get IDs from junction table then batch fetch via domain
@@ -1187,7 +1215,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         const sourceFK = rel.foreignKey || toSnakeCase(model.name) + '_id';
         const targetFK = rel.targetForeignKey || toSnakeCase(rel.target) + '_id';
         code += `        // Load ${rel.name} (manyToMany) for all results via domain\n`;
-        code += `        const resultIds = results.map(r => r.id);\n`;
+        code += `        const resultIds = results.map(r => r.${sourcePk});\n`;
         code += `        const ${rel.name}JunctionData = await db\n`;
         code +=
           `          .select({ sourceId: ${junctionTable}Table.${sourceFK}, targetId: ${junctionTable}Table.${targetFK} })\n`;
@@ -1196,10 +1224,11 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         code += `        const ${rel.name}TargetIds = [...new Set(${rel.name}JunctionData.map(j => j.targetId))];\n`;
         code += `        if (${rel.name}TargetIds.length > 0) {\n`;
         code += `          const { data: ${rel.name}Data } = await ${targetDomain}.findMany(tx, {\n`;
-        code += `            where: inArray(${targetTable}.id, ${rel.name}TargetIds),\n`;
+        code += `            where: inArray(${targetTable}.${targetPk}, ${rel.name}TargetIds),\n`;
         code += `            skipSanitization: options.skipSanitization\n`;
         code += `          }, context);\n`;
-        code += `          const ${rel.name}EntityMap = new Map(${rel.name}Data.map(item => [item.id, item]));\n`;
+        code +=
+          `          const ${rel.name}EntityMap = new Map(${rel.name}Data.map(item => [item.${targetPk}, item]));\n`;
         code += `          const ${rel.name}Map = new Map<string, unknown[]>();\n`;
         code += `          resultIds.forEach(id => ${rel.name}Map.set(id, []));\n`;
         code += `          ${rel.name}JunctionData.forEach(j => {\n`;
@@ -1211,7 +1240,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         code += `          });\n`;
         code += `          results.forEach(result => {\n`;
         code +=
-          `            (result as unknown as Record<string, unknown>).${rel.name} = ${rel.name}Map.get(result.id) || [];\n`;
+          `            (result as unknown as Record<string, unknown>).${rel.name} = ${rel.name}Map.get(result.${sourcePk}) || [];\n`;
         code += `          });\n`;
         code += `        } else {\n`;
         code += `          results.forEach(result => {\n`;
@@ -1229,10 +1258,10 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
             `        const ${rel.name}Ids = [...new Set(results.map(r => r.${foreignKey}).filter(id => id !== null && id !== undefined))] as string[];\n`;
           code += `        if (${rel.name}Ids.length > 0) {\n`;
           code += `          const { data: ${rel.name}Data } = await ${targetDomain}.findMany(tx, {\n`;
-          code += `            where: inArray(${targetTable}.id, ${rel.name}Ids),\n`;
+          code += `            where: inArray(${targetTable}.${targetPk}, ${rel.name}Ids),\n`;
           code += `            skipSanitization: options.skipSanitization\n`;
           code += `          }, context);\n`;
-          code += `          const ${rel.name}Map = new Map(${rel.name}Data.map(item => [item.id, item]));\n`;
+          code += `          const ${rel.name}Map = new Map(${rel.name}Data.map(item => [item.${targetPk}, item]));\n`;
           code += `          results.forEach(result => {\n`;
           code +=
             `            (result as unknown as Record<string, unknown>).${rel.name} = result.${foreignKey} ? ${rel.name}Map.get(result.${foreignKey}) || null : null;\n`;
@@ -1246,7 +1275,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
           // Foreign key is on the target model
           const foreignKey = rel.foreignKey || model.name.toLowerCase() + 'Id';
           code += `        // Load ${rel.name} (oneToOne - inverse) for all results via domain\n`;
-          code += `        const resultIds = results.map(r => r.id);\n`;
+          code += `        const resultIds = results.map(r => r.${sourcePk});\n`;
           code += `        const { data: ${rel.name}Data } = await ${targetDomain}.findMany(tx, {\n`;
           code += `          where: inArray(${targetTable}.${foreignKey}, resultIds),\n`;
           code += `          skipSanitization: options.skipSanitization\n`;
@@ -1258,7 +1287,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
           code += `        });\n`;
           code += `        results.forEach(result => {\n`;
           code +=
-            `          (result as unknown as Record<string, unknown>).${rel.name} = ${rel.name}Map.get(result.id) || null;\n`;
+            `          (result as unknown as Record<string, unknown>).${rel.name} = ${rel.name}Map.get(result.${sourcePk}) || null;\n`;
           code += `        });\n`;
         }
       }
@@ -1280,7 +1309,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
     txVar: string = 'tx',
   ): string {
     const table = `${model.name.toLowerCase()}Table`;
-    const pk = model.fields.find((f) => f.primaryKey)?.name || 'id';
+    const pk = getPrimaryKeyName(model);
     if (model.softDelete) {
       return `const [deleted] = await ${txVar}
       .update(${table})
@@ -1304,6 +1333,19 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
 
     const methods: string[] = [];
 
+    if (model.relationships.some((rel) => rel.type === 'manyToMany' && rel.through)) {
+      methods.push(`
+  /**
+   * Refuse a relation operation on a ${model.name} the caller cannot see: it is read through its own find
+   * hooks, and one they hide is as missing as one that does not exist
+   */
+  private async assertVisible(id: string, tx?: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
+    if (!(await this.findById(id, tx, {}, context))) {
+      throw new NotFoundException(\`${model.name} with id \${id} not found\`);
+    }
+  }`);
+    }
+
     for (const rel of model.relationships) {
       if (rel.type === 'manyToMany' && rel.through) {
         // Generate manyToMany methods using junction utilities
@@ -1316,7 +1358,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         const targetFK = rel.targetForeignKey || toSnakeCase(targetName) + '_id';
 
         // Derive singular form by removing "List" suffix if present
-        const singularRelName = relName.endsWith('List') ? relName.slice(0, -4) : relName;
+        const singularRelName = toSingularRelationName(relName);
         const SingularRelName = capitalize(singularRelName);
 
         // Junction config object for this relationship
@@ -1324,6 +1366,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
         // The targets are read through their own domain; a self-reference uses this one
         const targetDomain = rel.target === model.name ? 'this' : `${targetNameLower}Domain`;
         const targetTable = `${(rel.target === model.name ? model.name : rel.target).toLowerCase()}Table`;
+        const targetPk = this.targetPrimaryKeyName(rel);
 
         methods.push(`
   // Junction config for ${relName}
@@ -1348,10 +1391,7 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
     options?: QueryOptions,
     context?: DomainHookContext<DomainEnvVars>,
   ): Promise<Array<${targetName}>> {
-    const parent = await this.findById(id, tx, {}, context);
-    if (!parent) {
-      throw new NotFoundException(\`${model.name} with id \${id} not found\`);
-    }
+    await this.assertVisible(id, tx, context);
 
     const junctionRows = await (tx || withoutTransaction())
       .select({ targetId: ${junctionTable}Table.${targetFK} })
@@ -1363,16 +1403,36 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
     }
 
     const { data } = await ${targetDomain}.findMany(tx, {
-      where: inArray(${targetTable}.id, targetIds),
+      where: inArray(${targetTable}.${targetPk}, targetIds),
       skipSanitization: options?.skipSanitization,
     }, context);
     return data;
   }
 
   /**
-   * Add ${singularRelName} to ${model.name}
+   * Refuse to add ${relName} the caller cannot see. They are read through the ${targetName} domain, so
+   * its find many hooks decide; the message does not tell a hidden id from a missing one
+   */
+  private async assert${RelName}Visible(${targetNameLower}Ids: string[], tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
+    const ids = canonicalIds(${targetNameLower}Ids, ${targetTable}.${targetPk});
+    if (ids.length === 0) {
+      return;
+    }
+    const { data } = await ${targetDomain}.findMany(tx, {
+      where: inArray(${targetTable}.${targetPk}, ids),
+      skipSanitization: true,
+    }, context);
+    if (data.length !== ids.length) {
+      throw new NotFoundException('${targetName} not found: at least one of the ids to add');
+    }
+  }
+
+  /**
+   * Add ${singularRelName} to ${model.name}. Both sides have to be visible to the caller (NotFoundException)
    */
   async add${SingularRelName}(id: string, ${targetNameLower}Id: string, rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
+    await this.assertVisible(id, tx, context);
+    await this.assert${RelName}Visible([${targetNameLower}Id], tx, context);
     return await addJunctionWithHooks(
       this.${junctionConfigVar},
       id,
@@ -1385,9 +1445,11 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
   }
 
   /**
-   * Add multiple ${relName} to ${model.name}
+   * Add multiple ${relName} to ${model.name}. Both sides have to be visible to the caller (NotFoundException)
    */
   async add${RelName}(id: string, ${targetNameLower}Ids: string[], rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
+    await this.assertVisible(id, tx, context);
+    await this.assert${RelName}Visible(${targetNameLower}Ids, tx, context);
     return await addManyJunctions(
       this.${junctionConfigVar},
       id,
@@ -1400,9 +1462,11 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
   }
 
   /**
-   * Remove ${singularRelName} from ${model.name}
+   * Remove ${singularRelName} from ${model.name}. The ${model.name} has to be visible to the caller
+   * (NotFoundException), the ${targetName} need not be
    */
   async remove${SingularRelName}(id: string, ${targetNameLower}Id: string, rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
+    await this.assertVisible(id, tx, context);
     return await removeJunctionWithHooks(
       this.${junctionConfigVar},
       id,
@@ -1415,9 +1479,11 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
   }
 
   /**
-   * Remove multiple ${relName} from ${model.name}
+   * Remove multiple ${relName} from ${model.name}. The ${model.name} has to be visible to the caller
+   * (NotFoundException), the ${targetName} need not be
    */
   async remove${RelName}(id: string, ${targetNameLower}Ids: string[], rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
+    await this.assertVisible(id, tx, context);
     return await removeManyJunctions(
       this.${junctionConfigVar},
       id,
@@ -1430,18 +1496,20 @@ export const ${modelNameLower}Domain = new ${modelName}Domain();
   }
 
   /**
-   * Set ${relName} for ${model.name} (replace all)
+   * Set ${relName} for ${model.name}: removes the links that are not in the list, then adds the missing
+   * ones, each through its hooks. A link that stays is not touched - its ${targetName} need not be visible
    */
   async set${RelName}(id: string, ${targetNameLower}Ids: string[], rawInput: unknown, tx: DbTransaction, context?: DomainHookContext<DomainEnvVars>): Promise<void> {
-    return await setJunctions(
-      this.${junctionConfigVar},
-      id,
-      ${targetNameLower}Ids,
-      rawInput,
-      tx,
-      this.${relName}JunctionHooks,
-      context,
-    );
+    await this.assertVisible(id, tx, context);
+    // Concurrent replaces of the same ${model.name} take turns: the links read below are final until COMMIT
+    if (!(await this.rowExists(id, tx, true))) {
+      throw new NotFoundException(\`${model.name} with id \${id} not found\`);
+    }
+
+    const { removed, added } = await diffJunctions(this.${junctionConfigVar}, id, ${targetNameLower}Ids, tx);
+    await this.assert${RelName}Visible(added, tx, context);
+    await removeManyJunctions(this.${junctionConfigVar}, id, removed, rawInput, tx, this.${relName}JunctionHooks, context);
+    await addManyJunctions(this.${junctionConfigVar}, id, added, rawInput, tx, this.${relName}JunctionHooks, context);
   }
 
   /**

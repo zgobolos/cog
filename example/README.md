@@ -468,7 +468,7 @@ domainHooks: {
 
     // Junction table operations (many-to-many)
     skillListJunctionHooks: {
-      beforeAddJunction: async (ids, rawInput, context) => { /* ... */ },
+      beforeAddJunction: async (ids, rawInput, context, meta) => { /* ... */ },
       preAddJunction: async (ids, rawInput, tx, context) => { /* ... */ },
       postAddJunction: async (ids, rawInput, tx, context) => { /* ... */ },
       afterAddJunction: async (ids, rawInput, context) => { /* ... */ },
