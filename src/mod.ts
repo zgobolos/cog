@@ -17,7 +17,7 @@ import { JunctionUtilsGenerator } from './generators/junction-utils.generator.ts
 import { FieldMetaUtilsGenerator } from './generators/field-meta-utils.generator.ts';
 import { GeneratorConfig, ModelDefinition } from './types/model.types.ts';
 import { type DependencyReport, resolveDependencies } from './utils/dependency.utils.ts';
-import { isPostGISType } from './constants.ts';
+import { DEFAULT_MAX_PAGE_SIZE, isPostGISType } from './constants.ts';
 
 export * from './types/model.types.ts';
 
@@ -49,8 +49,14 @@ export async function generateFromModels(
       tableNaming: 'snake_case',
       columnNaming: 'snake_case',
     },
+    maxPageSize: options.maxPageSize ?? DEFAULT_MAX_PAGE_SIZE,
     verbose: options.verbose,
   };
+
+  const { maxPageSize } = config;
+  if (!Number.isSafeInteger(maxPageSize) || maxPageSize < 1) {
+    throw new Error(`maxPageSize has to be a whole number of at least 1, got ${maxPageSize}`);
+  }
 
   const verbose = config.verbose === true;
 
@@ -146,7 +152,7 @@ export async function generateFromModels(
   domainFiles.forEach((content, path) => files.set(path, content));
 
   // Generate REST CRUD factory
-  const restCrudFactoryGenerator = new RestCrudFactoryGenerator();
+  const restCrudFactoryGenerator = new RestCrudFactoryGenerator({ maxPageSize });
   files.set('rest/crud.factory.ts', restCrudFactoryGenerator.generate());
 
   // Generate REST APIs
@@ -158,7 +164,7 @@ export async function generateFromModels(
   const openAPIMetadataGenerator = new OpenAPIMetadataGenerator(models);
   files.set('rest/openapi-metadata.ts', openAPIMetadataGenerator.generate());
 
-  const openAPIBuilderGenerator = new OpenAPIBuilderGenerator();
+  const openAPIBuilderGenerator = new OpenAPIBuilderGenerator({ maxPageSize });
   files.set('rest/openapi.ts', openAPIBuilderGenerator.generate());
 
   // Generate main index file

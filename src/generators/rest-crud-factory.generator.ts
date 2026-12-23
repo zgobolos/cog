@@ -1,4 +1,4 @@
-import { MAX_PAGE_SIZE } from '../constants.ts';
+import { DEFAULT_PAGE_SIZE } from '../constants.ts';
 
 /**
  * Generates the REST CRUD factory for shared handler logic
@@ -7,6 +7,14 @@ import { MAX_PAGE_SIZE } from '../constants.ts';
  * reducing boilerplate in individual REST files.
  */
 export class RestCrudFactoryGenerator {
+  private readonly maxPageSize: number;
+  private readonly defaultPageSize: number;
+
+  constructor(options: { maxPageSize: number }) {
+    this.maxPageSize = options.maxPageSize;
+    this.defaultPageSize = Math.min(DEFAULT_PAGE_SIZE, options.maxPageSize);
+  }
+
   /**
    * Generate the CRUD factory file content
    */
@@ -27,7 +35,7 @@ import { convertBigIntToNumber, handleDomainException, parseCount, parseJsonBody
 import { type QueryOptions } from '../domain/hooks.types.ts';
 
 /** The largest page a list request may ask for */
-export const MAX_PAGE_SIZE = ${MAX_PAGE_SIZE};
+export const MAX_PAGE_SIZE = ${this.maxPageSize};
 
 // ============================================
 // Types
@@ -112,7 +120,7 @@ export const createListHandler = <T, TNew, RestEnvVars extends Record<string, un
       const context = c.var as RestEnvVars;
       const { orderBy, orderDirection = 'asc', include, where } = c.req.query();
       // Without a valid limit the domain returns every row, so 0 or a typo must not pass for one
-      const limit = parseCount('limit', c.req.query('limit') ?? '10', 1, MAX_PAGE_SIZE);
+      const limit = parseCount('limit', c.req.query('limit') ?? '${this.defaultPageSize}', 1, MAX_PAGE_SIZE);
       const offset = parseCount('offset', c.req.query('offset') ?? '0', 0);
 
       // Ordering reveals the relative values of a field, so it follows the exposure like a filter does

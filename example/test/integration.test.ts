@@ -2677,7 +2677,7 @@ async function runTests(): Promise<void> {
   assertEquals((await REQUEST('GET', '/api/exposuretestentity?orderBy=normalField&orderDirection=desc')).status, 200);
 
   // A limit of 0, or one that is no number, used to switch the page size off, and a large one had no bound
-  logStep('33.2 limit is a whole number from 1 to 100, offset one from 0');
+  logStep('33.2 limit is a whole number from 1 to 1000, offset one from 0');
   const pageAnswers: number[] = [];
   const invalidPages = [
     'limit=0',
@@ -2686,7 +2686,7 @@ async function runTests(): Promise<void> {
     'limit=-1',
     'limit=1.5',
     'limit=1e3',
-    'limit=101',
+    'limit=1001',
     'offset=-1',
     'offset=x',
   ];
@@ -2695,7 +2695,7 @@ async function runTests(): Promise<void> {
   }
   assertEquals(pageAnswers, invalidPages.map(() => 400));
   assertEquals((await GET<{ data: unknown[] }>('/api/skill?limit=1&offset=0')).data.length, 1);
-  assertEquals((await REQUEST('GET', '/api/skill?limit=100')).status, 200);
+  assertEquals((await REQUEST('GET', '/api/skill?limit=1000')).status, 200);
   logSuccess('✓ A list request cannot order by a hidden field or ask for every row by mistake');
 
   // ========================================

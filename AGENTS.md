@@ -167,8 +167,9 @@ registerCrudRoutes(this.routes, config);
 The `crud.factory.ts` provides generic handlers (`createListHandler`, `createGetByIdHandler`, etc.) that:
 
 1. Parse query parameters (limit, offset, orderBy, include, where): `parseCount` refuses a limit that is not a number
-   from 1 to `MAX_PAGE_SIZE` (100, `src/constants.ts`; the OpenAPI document takes it from there too) - the domain reads
-   0 and NaN as no limit - and `orderBy` takes only fields exposed on read, like a filter
+   from 1 to `MAX_PAGE_SIZE` (`GeneratorConfig.maxPageSize` / `--maxPageSize`, 1000 by default; the OpenAPI document
+   names it too) - the domain reads 0 and NaN as no limit - and `orderBy` takes only fields exposed on read, like a
+   filter
 2. Validate filters against field metadata
 3. Call domain methods
 4. Convert BigInt to Number for JSON serialization
@@ -337,6 +338,8 @@ handlers, they pass the request context (`c.var`) to the domain, so junction hoo
   unguarded. The source row is locked first (`rowExists(id, tx, true)`) and checked second: a replace that waited for
   the lock has to decide on the row as it is now. Locking the links alone would not stop another replace from inserting
   new ones, and two concurrent replaces would both survive.
+- `rowExists` awaits its query per branch (`lock ? await query.for('update') : await query`). `await (lock ? … : …)` is
+  a union of two Drizzle query types, compared structurally per model: with 103 models `tsc` needed 4.7 GB, now 2.5 GB.
 - `canonicalId` (`domain/id.utils.ts`) gives an id the form the database returns: a UUID is also read in upper case,
   without hyphens, in braces or (CockroachDB) as a URN, an integer with leading zeros. Every relation write converts
   both sides once and uses that value for the check, the hooks and the SQL - with the raw value a hook that compares ids
@@ -592,7 +595,7 @@ tenant scoping, for one - depend on it, and without it every include of a scoped
 ## CLI
 
 ```bash
-deno run -A src/cli.ts --modelsPath ./models --outputPath ./generated [--dbType postgresql|cockroachdb] [--schema name] [--no-postgis] [--verbose] [--version] [--help]
+deno run -A src/cli.ts --modelsPath ./models --outputPath ./generated [--dbType postgresql|cockroachdb] [--schema name] [--no-postgis] [--maxPageSize n] [--verbose] [--version] [--help]
 ```
 
 Every run ends with the dependency report (see Dependencies below): the packages the emitted files actually import,

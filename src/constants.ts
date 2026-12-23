@@ -103,7 +103,12 @@ export const GENERATED_CODE_DEPENDENCIES: Record<string, GeneratedDependency> = 
 };
 
 /**
- * The largest page a list request may ask for; the generated handlers refuse a larger limit and the
- * OpenAPI document names it
+ * The rows a list request gets when it names no limit
  */
-export const MAX_PAGE_SIZE = 100;
+export const DEFAULT_PAGE_SIZE = 10;
+
+/**
+ * The largest page a list request may ask for unless the project sets its own (--maxPageSize); the
+ * generated handlers refuse a larger limit and the OpenAPI document names it
+ */
+export const DEFAULT_MAX_PAGE_SIZE = 1000;

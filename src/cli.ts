@@ -13,6 +13,7 @@ interface CliArgs {
   dbType?: 'postgresql' | 'cockroachdb' | string;
   schema?: string;
   postgis?: boolean;
+  maxPageSize?: string | boolean;
   verbose?: boolean;
   help?: boolean;
   version?: boolean;
@@ -38,6 +39,8 @@ async function main() {
       postgis: args.postgis !== false,
       schema: args.schema,
     },
+    // Through String: Number(true) is 1, so a flag without its value would pass for one
+    maxPageSize: args.maxPageSize === undefined ? undefined : Number(String(args.maxPageSize)),
     verbose,
   });
 
@@ -98,6 +101,7 @@ Options:
   --schema <name>        Database schema name
   --no-postgis           Disable PostGIS entirely: no spatial support in the generated code and
                          no CREATE EXTENSION postgis. Spatial fields are then a model error.
+  --maxPageSize <n>      Largest limit a REST list request may ask for (default: 1000)
   --verbose              Output the relative paths of generated files
   --version              Show the COG version
   --help                 Show this help message

@@ -1697,9 +1697,9 @@ Deno.test('generator - a list request validates orderBy, limit and offset', asyn
     assertEquals(factory.match(/return async \(c: [^=]*\): Promise<Response> => \{/g)?.length, 5);
     assertEquals(factory.match(/return async \(c: /g)?.length, 5);
     // The bound the handler enforces is the one the OpenAPI document names
-    assertEquals(factory.includes('export const MAX_PAGE_SIZE = 100;'), true);
+    assertEquals(factory.includes('export const MAX_PAGE_SIZE = 1000;'), true);
     const openapi = await Deno.readTextFile(`${MODIFIER_OUTPUT}/rest/openapi.ts`);
-    assertEquals(openapi.includes("{ type: 'integer', default: 10, minimum: 1, maximum: 100 }"), true);
+    assertEquals(openapi.includes("{ type: 'integer', default: 10, minimum: 1, maximum: 1000 }"), true);
   } finally {
     await cleanupModifiers();
   }
@@ -1727,6 +1727,48 @@ Deno.test('generator - the id hooks get the id as the database spells it', async
     inOrder('findById', [lenient, 'this.hooks.beforeFindById(', 'this.hooks.preFindById(', strict, '.select()']);
     inOrder('delete', [lenient, 'this.hooks.beforeDelete(', 'this.hooks.preDelete(', strict, '.delete(noteTable)']);
     inOrder('update', [strict, 'this.updateRow(']);
+  } finally {
+    await cleanupModifiers();
+  }
+});
+
+Deno.test('generator - maxPageSize sets the largest page of a list request', async () => {
+  await cleanupModifiers();
+  try {
+    await generateWithModels([{ name: 'Holder', tableName: 'holder', fields: [modifierIdField] }]);
+    const generate = async (maxPageSize: number): Promise<{ factory: string; openapi: string }> => {
+      await generateFromModels(MODIFIER_MODELS, MODIFIER_OUTPUT, { maxPageSize });
+      return {
+        factory: await Deno.readTextFile(`${MODIFIER_OUTPUT}/rest/crud.factory.ts`),
+        openapi: await Deno.readTextFile(`${MODIFIER_OUTPUT}/rest/openapi.ts`),
+      };
+    };
+
+    const large = await generate(5000);
+    assertEquals(large.factory.includes('export const MAX_PAGE_SIZE = 5000;'), true);
+    assertEquals(large.openapi.includes('default: 10, minimum: 1, maximum: 5000 }'), true);
+
+    // A request without a limit has to stay valid under a maximum below the usual default
+    const small = await generate(5);
+    assertEquals(small.factory.includes("c.req.query('limit') ?? '5', 1, MAX_PAGE_SIZE)"), true);
+    assertEquals(small.openapi.includes('default: 5, minimum: 1, maximum: 5 }'), true);
+
+    for (const invalid of [0, -1, 1.5, NaN]) {
+      await assertRejects(() => generate(invalid), Error, 'maxPageSize has to be a whole number');
+    }
+  } finally {
+    await cleanupModifiers();
+  }
+});
+
+Deno.test('generator - rowExists awaits its query per branch', async () => {
+  await cleanupModifiers();
+  try {
+    await generateWithModels([{ name: 'Holder', tableName: 'holder', fields: [modifierIdField] }]);
+    const domain = await Deno.readTextFile(`${MODIFIER_OUTPUT}/domain/holder.domain.ts`);
+    // One await over both is a union of two query types, which doubled the memory of a type check
+    assertEquals(domain.includes("const rows = lock ? await query.for('update') : await query;"), true);
+    assertEquals(/await \(\w+ \? /.test(domain), false);
   } finally {
     await cleanupModifiers();
   }

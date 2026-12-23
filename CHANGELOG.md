@@ -2,6 +2,23 @@
 
 Releases are git tags (`2.4.0`, no `v` prefix). Versions before 2.3.0 are described in their commit messages.
 
+## 2.7.0
+
+### Added
+
+- `--maxPageSize <n>` (`maxPageSize` in the options of `generateFromModels`) sets the largest `limit` a REST list
+  request may ask for. The handlers and the OpenAPI document use it.
+
+### Changed
+
+- That maximum is 1000 unless the project sets one. 2.6.0 introduced a fixed 100, which refused requests of clients
+  already released.
+
+### Fixed
+
+- Type checking the generated code needs about half the memory: 2.5 GB instead of 4.7 GB for a project of 103 models,
+  which ran into Node's default limit of 4 GB. Since 2.6.0 `rowExists` awaited a union of two query types.
+
 ## 2.6.1
 
 ### Security

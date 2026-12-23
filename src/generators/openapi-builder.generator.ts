@@ -1,4 +1,4 @@
-import { MAX_PAGE_SIZE } from '../constants.ts';
+import { DEFAULT_PAGE_SIZE } from '../constants.ts';
 
 /**
  * Generates the dynamic OpenAPI spec builder
@@ -7,6 +7,14 @@ import { MAX_PAGE_SIZE } from '../constants.ts';
  * from compact model metadata instead of embedding a massive static JSON.
  */
 export class OpenAPIBuilderGenerator {
+  private readonly maxPageSize: number;
+  private readonly defaultPageSize: number;
+
+  constructor(options: { maxPageSize: number }) {
+    this.maxPageSize = options.maxPageSize;
+    this.defaultPageSize = Math.min(DEFAULT_PAGE_SIZE, options.maxPageSize);
+  }
+
   /**
    * Generate the OpenAPI builder file content
    */
@@ -581,7 +589,7 @@ const buildCommonParameters = (): Record<string, OpenAPI.ParameterObject> => ({
     name: 'limit',
     in: 'query',
     description: 'Maximum number of items to return',
-    schema: { type: 'integer', default: 10, minimum: 1, maximum: ${MAX_PAGE_SIZE} },
+    schema: { type: 'integer', default: ${this.defaultPageSize}, minimum: 1, maximum: ${this.maxPageSize} },
   },
   OffsetParameter: {
     name: 'offset',

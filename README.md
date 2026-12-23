@@ -793,7 +793,7 @@ const withBooks = await authorDomain.findById(author.id, undefined, { include: [
 | Option             | Methods                | Meaning                                                                                                                           |
 | ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `where`            | `findMany`             | a [filter](#filtering) object, or a drizzle `SQL` condition                                                                       |
-| `limit`, `offset`  | `findMany`             | pagination; no limit by default (the REST API: 10, at most 100)                                                                   |
+| `limit`, `offset`  | `findMany`             | pagination; no limit by default (the REST API: 10, at most 1000)                                                                  |
 | `orderBy`          | `findMany`             | a field name (camelCase); an unknown field is ignored                                                                             |
 | `orderDirection`   | `findMany`             | `'asc'` (default) or `'desc'`                                                                                                     |
 | `include`          | `findById`, `findMany` | relation names to load                                                                                                            |
@@ -1189,16 +1189,16 @@ field, and read with `include`.
 
 | Parameter        | Default | Endpoints       | Meaning                                                                         |
 | ---------------- | ------- | --------------- | ------------------------------------------------------------------------------- |
-| `limit`          | `10`    | list            | page size, 1 to 100; anything else answers **400**                              |
+| `limit`          | `10`    | list            | page size, 1 to 1000; anything else answers **400**                             |
 | `offset`         | `0`     | list            | rows to skip; anything but a whole number answers **400**                       |
 | `orderBy`        | —       | list            | field name (camelCase); an unknown, hidden or create-only field answers **400** |
 | `orderDirection` | `asc`   | list            | `asc` or `desc`                                                                 |
 | `include`        | —       | list, get by id | comma-separated relation names: `include=author,genreList`                      |
 | `where`          | —       | list            | a [filter](#filtering), JSON encoded as base64                                  |
 
-A list request returns at most 100 rows: read more by moving `offset`, with an `orderBy` that makes the order stable,
-until `pagination.total` is reached. The bound is part of the REST API only - `findMany` in the [domain](#query-options)
-has none, so an endpoint of your own can return more.
+A list request returns at most 1000 rows, or what the project was generated with (`--maxPageSize`): read more by moving
+`offset`, with an `orderBy` that makes the order stable, until `pagination.total` is reached. The bound is part of the
+REST API only - `findMany` in the [domain](#query-options) has none, so an endpoint of your own can return more.
 
 ### Filtering
 
@@ -1493,6 +1493,7 @@ deno run -A cog/src/cli.ts [options]
 | `--dbType <type>`     | `postgresql`  | `postgresql` or `cockroachdb`                                         |
 | `--schema <name>`     | —             | put every model into this schema, overriding the models' own `schema` |
 | `--no-postgis`        | PostGIS on    | no spatial support; a spatial field is then an error                  |
+| `--maxPageSize <n>`   | `1000`        | largest `limit` a REST list request may ask for                       |
 | `--verbose`           | off           | list the generated files                                              |
 | `--version`           |               | print the COG version                                                 |
 | `--help`              |               | print the options                                                     |

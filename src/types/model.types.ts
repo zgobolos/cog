@@ -186,6 +186,7 @@ export interface GeneratorConfig {
     tableNaming?: 'snake_case' | 'camelCase' | 'PascalCase';
     columnNaming?: 'snake_case' | 'camelCase';
   };
+  maxPageSize: number; // The largest limit of a REST list request (default: 1000)
   verbose?: boolean; // Show detailed generation progress
 }
 

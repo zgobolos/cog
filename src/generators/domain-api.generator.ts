@@ -754,7 +754,8 @@ export class ${modelName}Domain<DomainEnvVars extends Record<string, unknown> = 
       .from(${modelNameLower}Table)
       .where(${this.generateLiveRowCondition(model)})
       .limit(1);
-    const rows = await (lock ? query.for('update') : query);
+    // Awaited per branch: a union of the two query types doubles the memory the type checker needs
+    const rows = lock ? await query.for('update') : await query;
     return rows.length > 0;
   }
 
